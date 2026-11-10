@@ -24,19 +24,21 @@ from src.db.repositories import get_email_recipients
 logger = logging.getLogger(__name__)
 
 
+def configured_email_recipients() -> list[str]:
+    recipients = [row["email"] for row in get_email_recipients(active_only=True)]
+    return recipients or ([EMAIL_TO] if EMAIL_TO else [])
+
+
 def send_email(
     subject: str,
     body_text: str,
     body_html: Optional[str] = None,
     to_email: Optional[str] = None,
+    *,
+    raise_on_uncertain: bool = False,
 ) -> bool:
     """Envia e-mail aos destinatarios ativos configurados no dashboard."""
-    if to_email:
-        recipients = [to_email]
-    else:
-        recipients = [row["email"] for row in get_email_recipients(active_only=True)]
-        if not recipients and EMAIL_TO:
-            recipients = [EMAIL_TO]
+    recipients = [to_email] if to_email else configured_email_recipients()
 
     if not recipients:
         logger.warning("No email recipients are configured")
@@ -56,18 +58,15 @@ def send_email(
         logger.warning("Sender email is missing")
         return False
 
-    results = []
-    for recipient in recipients:
-        if provider == "brevo":
-            results.append(_send_brevo(subject, body_text, body_html, recipient))
-        elif provider == "resend":
-            results.append(_send_resend(subject, body_text, body_html, recipient))
-        else:
-            results.append(_send_smtp(subject, body_text, body_html, recipient))
+    sender = {"brevo": _send_brevo, "resend": _send_resend, "smtp": _send_smtp}[provider]
+    results = [
+        sender(subject, body_text, body_html, recipient, raise_on_uncertain=raise_on_uncertain)
+        for recipient in recipients
+    ]
     return all(results)
 
 
-def _send_brevo(subject: str, body_text: str, body_html: Optional[str], recipient: str) -> bool:
+def _send_brevo(subject: str, body_text: str, body_html: Optional[str], recipient: str, *, raise_on_uncertain: bool) -> bool:
     """Envia via Brevo API v3."""
     payload = {
         "sender": {"name": "QuantB3", "email": EMAIL_FROM},
@@ -86,13 +85,17 @@ def _send_brevo(subject: str, body_text: str, body_html: Optional[str], recipien
         if response.ok:
             logger.info("Email sent via Brevo: %s", subject)
             return True
+        if raise_on_uncertain and response.status_code >= 500:
+            raise RuntimeError("Brevo não confirmou a entrega")
         logger.error("Brevo error %s: %s", response.status_code, response.text[:200])
     except Exception as error:
+        if raise_on_uncertain:
+            raise
         logger.error("Brevo exception: %s", error)
     return False
 
 
-def _send_resend(subject: str, body_text: str, body_html: Optional[str], recipient: str) -> bool:
+def _send_resend(subject: str, body_text: str, body_html: Optional[str], recipient: str, *, raise_on_uncertain: bool) -> bool:
     """Envia via Resend API."""
     payload = {
         "from": f"QuantB3 <{EMAIL_FROM}>",
@@ -111,13 +114,17 @@ def _send_resend(subject: str, body_text: str, body_html: Optional[str], recipie
         if response.ok:
             logger.info("Email sent via Resend: %s", subject)
             return True
+        if raise_on_uncertain and response.status_code >= 500:
+            raise RuntimeError("Resend não confirmou a entrega")
         logger.error("Resend error %s: %s", response.status_code, response.text[:200])
     except Exception as error:
+        if raise_on_uncertain:
+            raise
         logger.error("Resend exception: %s", error)
     return False
 
 
-def _send_smtp(subject: str, body_text: str, body_html: Optional[str], recipient: str) -> bool:
+def _send_smtp(subject: str, body_text: str, body_html: Optional[str], recipient: str, *, raise_on_uncertain: bool) -> bool:
     """Envia via SMTP autenticado, incluindo Yahoo com senha de aplicativo."""
     message = EmailMessage()
     message["From"] = f"QuantB3 <{EMAIL_FROM}>"
@@ -127,14 +134,22 @@ def _send_smtp(subject: str, body_text: str, body_html: Optional[str], recipient
     if body_html:
         message.add_alternative(body_html, subtype="html")
 
+    accepted = False
     try:
         context = ssl.create_default_context()
         with smtplib.SMTP_SSL(EMAIL_SMTP_HOST, EMAIL_SMTP_PORT, context=context, timeout=30) as server:
             server.login(EMAIL_FROM, EMAIL_SMTP_PASSWORD)
             server.send_message(message)
+            accepted = True
         logger.info("Email sent via SMTP: %s", subject)
         return True
     except Exception as error:
+        if accepted:
+            return True
+        if raise_on_uncertain and not isinstance(
+            error, (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused)
+        ):
+            raise
         logger.error("SMTP exception: %s", error)
         return False
 

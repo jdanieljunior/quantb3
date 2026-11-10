@@ -5,6 +5,7 @@ QuantB3 — Notificações via Telegram Bot API
 from __future__ import annotations
 
 import logging
+from html import escape
 from typing import Optional
 
 import requests
@@ -22,6 +23,8 @@ def send_message(
     chat_id: Optional[str] = None,
     parse_mode: str = "HTML",
     disable_notification: bool = False,
+    *,
+    raise_on_uncertain: bool = False,
 ) -> bool:
     """
     Envia mensagem de texto via Telegram.
@@ -53,10 +56,14 @@ def send_message(
         try:
             resp = requests.post(url, json=payload, timeout=30)
             if not resp.ok:
+                if raise_on_uncertain and resp.status_code >= 500:
+                    raise RuntimeError("Telegram não confirmou a entrega")
                 logger.error(f"Telegram erro {resp.status_code}: {resp.text[:200]}")
                 success = False
         except Exception as e:
-            logger.error(f"Telegram exceção: {e}")
+            if raise_on_uncertain:
+                raise
+            logger.error("Telegram exceção: %s", type(e).__name__)
             success = False
 
     return success
@@ -67,6 +74,8 @@ def send_document(
     filename: str,
     caption: str = "",
     chat_id: Optional[str] = None,
+    *,
+    raise_on_uncertain: bool = False,
 ) -> bool:
     """
     Envia texto como arquivo .txt via Telegram.
@@ -88,10 +97,14 @@ def send_document(
         if resp.ok:
             return True
         else:
+            if raise_on_uncertain and resp.status_code >= 500:
+                raise RuntimeError("Telegram não confirmou a entrega")
             logger.error(f"Telegram documento erro {resp.status_code}: {resp.text[:200]}")
             return False
     except Exception as e:
-        logger.error(f"Telegram documento exceção: {e}")
+        if raise_on_uncertain:
+            raise
+        logger.error("Telegram documento exceção: %s", type(e).__name__)
         return False
 
 
@@ -99,6 +112,8 @@ def send_report(
     report_text: str,
     kind: str,
     signal_date: str,
+    *,
+    raise_on_uncertain: bool = False,
 ) -> bool:
     """
     Envia relatório completo — como mensagem se curto, como arquivo se longo.
@@ -115,12 +130,13 @@ def send_report(
         caption = f"📋 QuantB3 | Notas de Negociação {signal_date}"
         filename = f"quantb3_notas_{signal_date.replace('/', '')}.txt"
 
-    if len(report_text) <= MAX_MESSAGE_LENGTH:
+    formatted = f"<pre>{escape(report_text)}</pre>"
+    if len(formatted) <= MAX_MESSAGE_LENGTH:
         # Envia como mensagem com formatação monospace
-        return send_message(f"<pre>{report_text}</pre>")
+        return send_message(formatted, raise_on_uncertain=raise_on_uncertain)
     else:
         # Envia como arquivo
-        return send_document(report_text, filename, caption)
+        return send_document(report_text, filename, caption, raise_on_uncertain=raise_on_uncertain)
 
 
 def _split_message(text: str, max_len: int) -> list[str]:

@@ -51,18 +51,20 @@ jobs:
           import os
           from datetime import datetime
           from zoneinfo import ZoneInfo
+          from src.jobs.signal_schedule import scheduled_order_date
           from src.jobs.tuesday import run_tuesday_job
 
           exec_date_str = os.environ.get('EXEC_DATE', '')
+          manual = os.environ.get('MANUAL_RUN', '').lower() == 'true'
+          now = datetime.now(ZoneInfo('America/Sao_Paulo'))
           if exec_date_str:
               exec_date = datetime.strptime(exec_date_str, '%Y-%m-%d').date()
           else:
-              # O runner opera em UTC; a agenda e a B3 operam em São Paulo.
-              exec_date = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+              exec_date = now.date() if manual else scheduled_order_date(now)
 
           result = run_tuesday_job(
               exec_date=exec_date,
-              strict_date=os.environ.get('MANUAL_RUN', '').lower() == 'true',
+              strict_date=manual,
           )
           print(f'Status: {result[\"status\"]}')
           print(f'Ordens executadas: {result.get(\"n_executed\", 0)}')

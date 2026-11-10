@@ -27,7 +27,7 @@ O QuantB3 é um cockpit quantitativo para acompanhamento de sinais semanais de c
 ```
 GitHub Actions (cron)
     │
-    ├── GeracaoSinais, 18:30 BRT → monday.py   → primeiro pregão B3 da semana
+    ├── GeracaoSinais, 18:30 e 08:12 BRT → monday.py → lote do primeiro pregão B3 da semana
     ├── NegociacaoOrdens, 18:45 BRT → tuesday.py → pregão seguinte aos sinais
     ├── ReconciliacaoCarteira, 19:00 BRT → wednesday.py → pregão seguinte à negociação
     └── Diário  19:30 BRT → daily_prices.py → OHLCV + marcação da carteira
@@ -164,6 +164,35 @@ python scripts/generate_password_hash.py
 # - No GitHub Secrets como DASHBOARD_PASSWORD_HASH
 # - No Streamlit Secrets como DASHBOARD_PASSWORD_HASH = "hash_aqui"
 ```
+
+### Recuperação da geração de sinais
+
+Antes de publicar os workflows de sinais e ordens, aplique
+[`sql/014_signal_recovery.sql`](sql/014_signal_recovery.sql) no SQL Editor do
+Supabase. A migração pode ser reaplicada e também é necessária em instalações novas.
+
+O disparo das 18h30 e a tentativa adicional das 08h12 usam o calendário da B3
+para identificar o lote devido. A geração automática pode gravar o lote até
+09h30 do pregão seguinte, desde que a negociação ainda não tenha começado. A
+coleta, o modelo e a carteira usada para calcular o lote ficam limitados à data
+do sinal. Depois de gerar o lote, novas execuções só tentam as entregas pendentes
+ou recusadas. Cada destinatário de e-mail tem seu próprio status.
+
+Se a janela fechar com o lote ausente, confira a execução de negociação antes
+de usar `workflow_dispatch` com `signal_date` explícito. O banco bloqueia a
+criação se a negociação já consultou aquele lote. Uma entrega em `sending` pode
+ter chegado ao destinatário sem confirmação do provedor. Confira o histórico do
+provedor antes de marcar essa entrega como `sent` ou `failed` em
+`signal_deliveries`.
+
+Para detectar também a ausência total de disparos no GitHub Actions, execute
+`python -m src.jobs.signal_monitor` em um agendador independente, por exemplo
+às **10h00 BRT em dias úteis**. Configure `DATABASE_URL` e, se for utilizado como
+destinatário padrão, `EMAIL_TO`, com os mesmos valores da aplicação. O monitor
+retorna 0 quando não há pendência, 1 quando detecta uma pendência e 2 quando não
+consegue entregar o alerta ao webhook. Configure `SIGNAL_MONITOR_WEBHOOK_URL`
+para um canal que aceite JSON com o campo `text`, ou encaminhe as falhas pelo
+próprio agendador. O monitor consulta o banco sem executar o job de sinais.
 
 ### Passo 9 — Testar os jobs manualmente
 

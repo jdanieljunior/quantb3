@@ -218,29 +218,47 @@ def has_filled_orders_for_signal_date(signal_date: date) -> bool:
         return bool(row and row["exists"])
 
 
-def replace_weekly_plan(
-    signal_date: date, signals: List[Dict[str, Any]], orders: List[Dict[str, Any]]
-) -> List[int]:
-    """Grava sinais e ordens pendentes como uma única operação atômica.
+def _lock_signal_batch(cur, signal_date: date) -> dict:
+    cur.execute(
+        "INSERT INTO signal_batches (signal_date) VALUES (%s) ON CONFLICT DO NOTHING",
+        (signal_date,),
+    )
+    cur.execute("SELECT * FROM signal_batches WHERE signal_date = %s FOR UPDATE", (signal_date,))
+    return cur.fetchone()
 
-    Uma execução repetida antes da terça substitui o plano inteiro; depois de
-    qualquer execução FILLED ela falha para manter o histórico coerente.
-    """
+
+def get_signal_batch(signal_date: date) -> dict:
     with get_cursor() as cur:
         cur.execute(
-            "SELECT EXISTS(SELECT 1 FROM orders WHERE signal_date = %s AND status = 'FILLED') AS exists",
+            """SELECT b.report, b.generated_at, b.negotiation_started_at,
+                      EXISTS (SELECT 1 FROM signals WHERE signal_date = d.signal_date) AS has_signals
+               FROM (SELECT %s::date AS signal_date) d
+               LEFT JOIN signal_batches b USING (signal_date)""",
             (signal_date,),
         )
-        if cur.fetchone()["exists"]:
-            raise ValueError(
-                f"Sinais de {signal_date} já possuem ordens executadas; geração bloqueada."
-            )
+        return dict(cur.fetchone())
 
-        cur.execute("DELETE FROM signals WHERE signal_date = %s", (signal_date,))
+
+def save_weekly_plan(
+    signal_date: date,
+    signals: List[Dict[str, Any]],
+    orders: List[Dict[str, Any]],
+    report: str,
+    deadline: Optional[datetime],
+) -> Optional[List[int]]:
+    """Grava o primeiro plano e o relatório na mesma transação."""
+    with get_cursor() as cur:
+        batch = _lock_signal_batch(cur, signal_date)
+        if batch["report"] is not None or batch["negotiation_started_at"] is not None:
+            return None
         cur.execute(
-            "DELETE FROM orders WHERE signal_date = %s AND status = 'PENDING'",
-            (signal_date,),
+            """SELECT EXISTS (SELECT 1 FROM signals WHERE signal_date = %(day)s)
+                      OR EXISTS (SELECT 1 FROM orders WHERE signal_date = %(day)s)
+                      OR COALESCE(clock_timestamp() >= %(deadline)s::timestamptz, false) AS blocked""",
+            {"day": signal_date, "deadline": deadline},
         )
+        if cur.fetchone()["blocked"]:
+            return None
 
         if signals:
             cur.executemany(
@@ -267,7 +285,28 @@ def replace_weekly_plan(
                 row = cur.fetchone()
                 if row:
                     order_ids.append(row["id"])
+        cur.execute(
+            """UPDATE signal_batches SET report = %s, generated_at = clock_timestamp()
+               WHERE signal_date = %s""",
+            (report, signal_date),
+        )
         return order_ids
+
+
+def begin_order_negotiation(signal_date: date) -> List[Dict[str, Any]]:
+    """Registra que a negociação consultou o lote e impede geração posterior."""
+    with get_cursor() as cur:
+        _lock_signal_batch(cur, signal_date)
+        cur.execute(
+            """UPDATE signal_batches SET negotiation_started_at = clock_timestamp()
+               WHERE signal_date = %s AND negotiation_started_at IS NULL""",
+            (signal_date,),
+        )
+        cur.execute(
+            "SELECT * FROM orders WHERE signal_date = %s AND status = 'PENDING' ORDER BY id",
+            (signal_date,),
+        )
+        return [dict(row) for row in cur.fetchall()]
 
 
 def get_pending_orders(signal_date: Optional[date] = None) -> List[Dict[str, Any]]:
@@ -479,6 +518,46 @@ def get_notifications(limit: int = 20) -> List[Dict[str, Any]]:
             (limit,)
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+def claim_signal_delivery(signal_date: date, channel: str, recipient: str) -> bool:
+    """Reserva um envio pendente ou com falha registrada."""
+    with get_cursor() as cur:
+        cur.execute(
+            """INSERT INTO signal_deliveries (signal_date, channel, recipient, status)
+               VALUES (%s, %s, %s, 'sending')
+               ON CONFLICT (signal_date, channel, recipient) DO UPDATE
+               SET status = 'sending', updated_at = now()
+               WHERE signal_deliveries.status IN ('pending', 'failed')""",
+            (signal_date, channel, recipient),
+        )
+        return cur.rowcount == 1
+
+
+def finish_signal_delivery(
+    signal_date: date, channel: str, recipient: str, report: str, sent: bool,
+) -> None:
+    status = "sent" if sent else "failed"
+    with get_cursor() as cur:
+        cur.execute(
+            """UPDATE signal_deliveries SET status = %s, updated_at = now()
+               WHERE signal_date = %s AND channel = %s AND recipient = %s AND status = 'sending'""",
+            (status, signal_date, channel, recipient),
+        )
+        cur.execute(
+            """INSERT INTO notifications (channel, kind, payload, status)
+               VALUES (%s, 'signal_report', %s, %s)""",
+            (channel, report[:500], status),
+        )
+
+
+def get_signal_deliveries(signal_date: date) -> dict:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT channel, recipient, status FROM signal_deliveries WHERE signal_date = %s",
+            (signal_date,),
+        )
+        return {(row["channel"], row["recipient"]): row["status"] for row in cur.fetchall()}
 
 
 # =============================================================================

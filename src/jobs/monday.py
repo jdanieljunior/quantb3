@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, datetime
 
 import pandas as pd
 
@@ -18,19 +17,26 @@ from src.db.repositories import (
     finish_run,
     get_prices,
     get_confirmed_market_events,
+    get_signal_batch,
+    get_signal_deliveries,
+    claim_signal_delivery,
+    finish_signal_delivery,
     log_notification,
-    replace_weekly_plan,
+    save_weekly_plan,
     start_run,
 )
 from src.model.ranking import prepare_weekly_orders
 from src.model.train_predict import QuantB3Model
-from src.notify.email_sender import send_signal_report
+from src.notify.email_sender import configured_email_recipients, send_email
 from src.notify.telegram_sender import send_message, send_report
 from src.reporting.signal_report import generate_signal_report
 from src.jobs.trading_calendar import (
     is_b3_trading_day,
     is_first_b3_trading_day_of_week,
     next_b3_trading_day,
+)
+from src.jobs.signal_schedule import (
+    BRAZIL_TZ, SIGNAL_TIME, expected_signal_date, latest_weekday_slot, signal_deadline,
 )
 
 logging.basicConfig(
@@ -40,39 +46,72 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-BRAZIL_TZ = ZoneInfo("America/Sao_Paulo")
+def _deliver_report(signal_date: date, report: str, log_lines: list[str]) -> str:
+    date_str = signal_date.strftime("%d/%m/%Y")
+    recipients = configured_email_recipients()
+    targets = [("telegram", "")] + [("email", email) for email in recipients]
+    for channel, recipient in targets:
+        if claim_signal_delivery(signal_date, channel, recipient):
+            try:
+                if channel == "telegram":
+                    sent = send_report(report, "signal_report", date_str, raise_on_uncertain=True)
+                else:
+                    sent = send_email(
+                        f"[QuantB3] Sinais {date_str}", report, to_email=recipient,
+                        raise_on_uncertain=True,
+                    )
+            except Exception:
+                # Um envio interrompido fica em "sending" para revisão.
+                logger.error("Resultado desconhecido no envio por %s", channel)
+                continue
+            finish_signal_delivery(signal_date, channel, recipient, report, sent)
 
-
-def _brazil_today() -> date:
-    """Data operacional no horário de Brasília, independente do runner UTC."""
-    return datetime.now(BRAZIL_TZ).date()
+    statuses = get_signal_deliveries(signal_date)
+    telegram = statuses.get(("telegram", ""), "pending")
+    email = [statuses.get(("email", recipient), "pending") for recipient in recipients]
+    email_summary = ", ".join(email) if email else "sem destinatários"
+    log_lines.extend([f"Telegram: {telegram}", f"E-mail: {email_summary}"])
+    return "success" if telegram == "sent" and email and all(s == "sent" for s in email) else "delivery_pending"
 
 
 def run_monday_job(
     signal_date: date | None = None,
     seed: int = 42,
     strict_date: bool = False,
+    *,
+    started_at: datetime | None = None,
+    notify_market_closed: bool = False,
 ) -> dict:
     """
     Executa a geração semanal no primeiro pregão B3 da semana.
 
     Args:
-        signal_date: Data operacional (default: hoje)
+        signal_date: Data manual. O agendamento resolve o pregão esperado.
         seed: Semente aleatória
         strict_date: Rejeita uma data sem pregão, para execuções manuais.
 
     Returns:
         Dict com resultado do job
     """
-    if signal_date is None:
-        signal_date = _brazil_today()
+    started_at = started_at or datetime.now(BRAZIL_TZ)
+    scheduled = signal_date is None
+    if scheduled:
+        signal_date = expected_signal_date(started_at)
+    deadline = signal_deadline(signal_date) if scheduled else None
+    if notify_market_closed and deadline and started_at >= deadline:
+        slot_date = latest_weekday_slot(started_at, SIGNAL_TIME)
+        if not is_b3_trading_day(slot_date):
+            signal_date = slot_date
 
     run_id = start_run("signal_generation")
-    log_lines = []
+    log_lines = [f"Data operacional: {signal_date}", f"Início: {started_at.isoformat()}"]
+
+    def finish(status: str, **details) -> dict:
+        finish_run(run_id, status, "\n".join(log_lines))
+        return {"status": status, "signal_date": signal_date, **details}
 
     try:
         logger.info(f"=== GERAÇÃO DE SINAIS: {signal_date} ===")
-        log_lines.append(f"Data operacional: {signal_date}")
 
         if not is_b3_trading_day(signal_date):
             next_session = next_b3_trading_day(signal_date)
@@ -104,14 +143,25 @@ def run_monday_job(
             finish_run(run_id, "skipped", "\n".join(log_lines))
             return {"status": "skipped", "reason": "not_first_trading_day", "signal_date": signal_date}
 
+        batch = get_signal_batch(signal_date)
+        if batch["report"] is not None:
+            log_lines.append("Lote existente. Verificando entregas pendentes.")
+            return finish(_deliver_report(signal_date, batch["report"], log_lines))
+        if batch["has_signals"]:
+            log_lines.append("Lote anterior à migração já existe.")
+            return finish("skipped", reason="legacy_batch")
+        if batch["negotiation_started_at"] or (deadline and started_at >= deadline):
+            log_lines.append("Lote pendente fora da janela de geração. Revisão necessária.")
+            return finish("recovery_required", reason="generation_window_closed")
+
         # 1. Atualizar preços
         logger.info("1. Atualizando preços...")
-        n_rows = update_prices()
+        n_rows = update_prices(as_of_date=signal_date)
         log_lines.append(f"Preços atualizados: {n_rows} registros")
 
         # 2. Carregar dados do banco
         logger.info("2. Carregando dados...")
-        prices_df = get_prices()
+        prices_df = get_prices(end_date=signal_date)
 
         if prices_df.empty:
             raise ValueError("Sem dados de preços no banco")
@@ -159,6 +209,14 @@ def run_monday_job(
                 "Execute o job após o fechamento ou informe uma data de pregão."
             )
 
+        ref_prices = prices.loc[signal_ts]
+        valid_closes = int(ref_prices.gt(0).sum())
+        if valid_closes < N_POSITIONS:
+            raise ValueError(
+                f"Cobertura insuficiente em {signal_date}: {valid_closes} fechamentos "
+                f"válidos para {N_POSITIONS} posições."
+            )
+
         market_events = None
         if ENABLE_MARKET_EVENT_FEATURES:
             market_events = get_confirmed_market_events(signal_date)
@@ -177,7 +235,7 @@ def run_monday_job(
         from src.db.repositories import get_orders
         from src.execution.ledger import rebuild_portfolio_from_orders
         cash, ledger_positions, _ = rebuild_portfolio_from_orders(
-            get_orders(status="FILLED")
+            get_orders(end_date=signal_date, status="FILLED")
         )
         current_positions = [
             {
@@ -194,14 +252,11 @@ def run_monday_job(
         # Score na data do sinal
         scores, top_tickers = model.score_on_date(signal_ts, prev_portfolio)
 
-        if not top_tickers:
-            raise ValueError(f"Sem tickers ranqueados para {signal_date}")
+        if len(top_tickers) < N_POSITIONS or not ref_prices.reindex(top_tickers).gt(0).all():
+            raise ValueError(f"Ranking incompleto ou sem fechamentos válidos para {signal_date}")
 
         logger.info(f"   Top {N_POSITIONS}: {top_tickers}")
         log_lines.append(f"Top {N_POSITIONS}: {', '.join(top_tickers)}")
-
-        # 4. Preços de referência: fechamento do pregão do lote.
-        ref_prices = prices.loc[signal_ts]
 
         # 5. Equity para a alocação: caixa reconstruído + posições a mercado.
         pos_value = sum(
@@ -222,14 +277,7 @@ def run_monday_job(
             exec_date=exec_date,
         )
 
-        # 7. Persistir no banco
-        logger.info("4. Persistindo sinais e ordens...")
-        order_ids = replace_weekly_plan(signal_date, signals_list, orders)
-        n_signals = len(signals_list)
-        log_lines.append(f"Sinais: {n_signals} | Ordens: {len(order_ids)}")
-
-        # 8. Gerar relatório
-        logger.info("5. Gerando relatório...")
+        logger.info("4. Gerando relatório...")
         report = generate_signal_report(
             signal_date=signal_date,
             top_tickers=top_tickers,
@@ -242,35 +290,19 @@ def run_monday_job(
             pos_value=pos_value,
         )
 
-        # 9. Enviar notificações
+        logger.info("5. Persistindo sinais, ordens e relatório...")
+        order_ids = save_weekly_plan(signal_date, signals_list, orders, report, deadline)
+        if order_ids is None:
+            batch = get_signal_batch(signal_date)
+            if batch["report"] is not None:
+                return finish(_deliver_report(signal_date, batch["report"], log_lines))
+            log_lines.append("Gravação bloqueada. Revisão necessária.")
+            return finish("recovery_required", reason="generation_blocked")
+
+        log_lines.append(f"Sinais: {len(signals_list)} | Ordens: {len(order_ids)}")
         logger.info("6. Enviando notificações...")
-        date_str = signal_date.strftime("%d/%m/%Y")
-
-        tg_ok = send_report(report, "signal_report", date_str)
-        log_notification(
-            "telegram", "signal_report", report[:500],
-            "sent" if tg_ok else "failed"
-        )
-
-        email_ok = send_signal_report(report, date_str)
-        log_notification(
-            "email", "signal_report", report[:500],
-            "sent" if email_ok else "failed"
-        )
-
-        log_lines.append(f"Telegram: {'OK' if tg_ok else 'FALHOU'}")
-        log_lines.append(f"E-mail: {'OK' if email_ok else 'FALHOU'}")
-
-        logger.info("=== GERAÇÃO DE SINAIS CONCLUÍDA ===")
-        finish_run(run_id, "success", "\n".join(log_lines))
-
-        return {
-            "status": "success",
-            "signal_date": signal_date,
-            "top_tickers": top_tickers,
-            "n_orders": len(orders),
-            "report": report,
-        }
+        status = _deliver_report(signal_date, report, log_lines)
+        return finish(status, top_tickers=top_tickers, n_orders=len(order_ids), report=report)
 
     except Exception as e:
         logger.error(f"Erro na geração de sinais: {e}", exc_info=True)

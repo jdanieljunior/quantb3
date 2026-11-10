@@ -16,7 +16,7 @@ from src.db.repositories import (
     cancel_order,
     fill_order,
     finish_run,
-    get_pending_orders,
+    begin_order_negotiation,
     get_prices,
     log_notification,
     start_run,
@@ -84,7 +84,7 @@ def run_tuesday_job(
         # como ignorado e não depende do Yahoo Finance.
         logger.info("1. Carregando ordens pendentes do pregão anterior...")
         signal_date = previous_b3_trading_day(exec_date)
-        pending = get_pending_orders(signal_date)
+        pending = begin_order_negotiation(signal_date)
 
         if not pending:
             message = f"Sem ordens pendentes do lote {signal_date}; nenhuma negociação é necessária."

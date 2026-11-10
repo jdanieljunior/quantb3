@@ -4,6 +4,8 @@ on:
   schedule:
     # Dias úteis às 18:30 BRT. Só gera no primeiro pregão B3 da semana.
     - cron: '30 21 * * 1-5'
+    # Nova tentativa em dias úteis às 08:12 BRT.
+    - cron: '12 11 * * 1-5'
   workflow_dispatch:
     inputs:
       signal_date:
@@ -46,25 +48,25 @@ jobs:
           EMAIL_SMTP_PASSWORD: ${{ secrets.EMAIL_SMTP_PASSWORD }}
           SIGNAL_DATE: ${{ github.event.inputs.signal_date }}
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          EVENING_SCHEDULE: ${{ github.event.schedule == '30 21 * * 1-5' }}
         run: |
           python -c "
           import os
           from datetime import datetime
-          from zoneinfo import ZoneInfo
           from src.jobs.monday import run_monday_job
 
           signal_date_str = os.environ.get('SIGNAL_DATE', '')
-          if signal_date_str:
-              signal_date = datetime.strptime(signal_date_str, '%Y-%m-%d').date()
-          else:
-              signal_date = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+          signal_date = datetime.strptime(signal_date_str, '%Y-%m-%d').date() if signal_date_str else None
 
           result = run_monday_job(
               signal_date=signal_date,
               strict_date=os.environ.get('MANUAL_RUN', '').lower() == 'true',
+              notify_market_closed=os.environ.get('EVENING_SCHEDULE', '').lower() == 'true',
           )
           print(f'Status: {result[\"status\"]}')
           print(f'Top tickers: {result.get(\"top_tickers\", [])}')
+          if result['status'] in ('recovery_required', 'delivery_pending'):
+              raise SystemExit(f'GeracaoSinais {result[\"signal_date\"]}: {result[\"status\"]}')
           "
 
       - name: Notificar falha
@@ -78,8 +80,11 @@ jobs:
           token = os.environ.get('TELEGRAM_BOT_TOKEN', '')
           chat_id = os.environ.get('TELEGRAM_CHAT_ID', '')
           if token and chat_id:
-              requests.post(
+              response = requests.post(
                   f'https://api.telegram.org/bot{token}/sendMessage',
-                  json={'chat_id': chat_id, 'text': '🚨 QuantB3: GeracaoSinais FALHOU!'}
+                  json={'chat_id': chat_id, 'text': '🚨 QuantB3: GeracaoSinais requer revisão. Consulte o log do GitHub Actions.'},
+                  timeout=10,
               )
+              if not response.ok:
+                  raise SystemExit(f'Telegram recusou o alerta (HTTP {response.status_code})')
           "

@@ -1,41 +1,28 @@
-name: QuantB3 - GeracaoSinais
-
+name: QuantB3 - Concluir ciclo de 16 de novembro
 on:
-  schedule:
-    # Dias úteis às 18:30 BRT. Só gera no primeiro pregão B3 da semana.
-    - cron: '30 21 * * 1-5'
-    # Nova tentativa em dias úteis às 08:12 BRT.
-    - cron: '12 11 * * 1-5'
   workflow_dispatch:
     inputs:
       signal_date:
-        description: 'Data de pregão para gerar o lote (YYYY-MM-DD; feriados são recusados)'
-        required: false
-        default: ''
-
+        description: Confirme com finish-2026-11-16
+        required: true
+permissions:
+  contents: read
 jobs:
-  generate-signals:
+  complete-cycle:
+    if: github.event.inputs.signal_date == 'finish-2026-11-16'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     concurrency:
-      group: quantb3-signal-generation
+      group: quantb3-order-negotiation
       cancel-in-progress: false
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-
-      - name: Instalar dependências
-        run: pip install -r requirements.txt
-
-      - name: Executar job de sinais
-        id: signal-job
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Reconciliar e atualizar snapshots do ciclo
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -47,50 +34,47 @@ jobs:
           EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
           EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
           EMAIL_SMTP_PASSWORD: ${{ secrets.EMAIL_SMTP_PASSWORD }}
-          SIGNAL_DATE: ${{ github.event.inputs.signal_date }}
-          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          EVENING_SCHEDULE: ${{ github.event.schedule == '30 21 * * 1-5' }}
         run: |
-          python -c "
-          import os
-          from datetime import datetime
-          from src.jobs.monday import run_monday_job
+          python - <<'PY'
+          from datetime import date
+          from src.db.connection import get_cursor
+          from src.jobs.wednesday import run_wednesday_job
+          from src.jobs.daily_mark_to_market import mark_portfolio_to_market
+          from src.data.collector import update_prices
+          from src.jobs.trading_calendar import is_b3_trading_day
+          from src.db.repositories import get_latest_price_date
 
-          signal_date_str = os.environ.get('SIGNAL_DATE', '')
-          signal_date = datetime.strptime(signal_date_str, '%Y-%m-%d').date() if signal_date_str else None
+          signal_date = date(2026, 11, 16)
+          with get_cursor() as cur:
+              cur.execute("SELECT status, count(*) AS total FROM orders WHERE signal_date = %s GROUP BY status ORDER BY status", (signal_date,))
+              states = {row['status']: row['total'] for row in cur.fetchall()}
+              print('Estado das ordens:', states)
+              assert not states.get('PENDING', 0), 'A negociação ainda tem ordens pendentes'
+              assert states.get('FILLED', 0), 'O lote ainda não possui ordens executadas'
+              cur.execute("SELECT reconciled_at FROM signal_batches WHERE signal_date = %s", (signal_date,))
+              already_reconciled = cur.fetchone()['reconciled_at'] is not None
+          if not already_reconciled:
+              result = run_wednesday_job(reconcile_date=date(2026, 11, 18), strict_date=True)
+              assert result['status'] == 'success', result['status']
+              print('Reconciliação concluída:', result['reconcile_date'])
+          else:
+              print('Reconciliação já concluída; preservando a entrega anterior')
 
-          result = run_monday_job(
-              signal_date=signal_date,
-              strict_date=os.environ.get('MANUAL_RUN', '').lower() == 'true',
-              notify_market_closed=os.environ.get('EVENING_SCHEDULE', '').lower() == 'true',
-          )
-          print(f'Status: {result[\"status\"]}')
-          print(f'Top tickers: {result.get(\"top_tickers\", [])}')
-          output = os.environ.get('GITHUB_OUTPUT')
-          if output:
-              with open(output, 'a') as stream:
-                  stream.write('incident_handled=true\n')
-          if result['status'] == 'error':
-              raise SystemExit('Falha de geração registrada como incidente')
-          "
-
-      - name: Notificar falha
-        # O job registra incidentes por lote. Este alerta cobre falhas de infraestrutura.
-        if: failure() && steps.signal-job.outputs.incident_handled != 'true'
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          python -c "
-          import os, requests
-          token = os.environ.get('TELEGRAM_BOT_TOKEN', '')
-          chat_id = os.environ.get('TELEGRAM_CHAT_ID', '')
-          if token and chat_id:
-              response = requests.post(
-                  f'https://api.telegram.org/bot{token}/sendMessage',
-                  json={'chat_id': chat_id, 'text': '🚨 QuantB3: GeracaoSinais requer revisão. Consulte o log do GitHub Actions.'},
-                  timeout=10,
-              )
-              if not response.ok:
-                  raise SystemExit(f'Telegram recusou o alerta (HTTP {response.status_code})')
-          "
+          assert get_latest_price_date() >= date(2026, 11, 19), 'Último fechamento esperado ainda indisponível'
+          for day in (date(2026, 11, 17), date(2026, 11, 18), date(2026, 11, 19)):
+              assert is_b3_trading_day(day)
+              try:
+                  snapshot = mark_portfolio_to_market(day)
+              except ValueError:
+                  update_prices(as_of_date=day)
+                  snapshot = mark_portfolio_to_market(day)
+              print('Snapshot atualizado:', snapshot['snapshot_date'], 'posições:', snapshot['n_positions'])
+          with get_cursor() as cur:
+              cur.execute("SELECT count(*) AS n FROM orders WHERE status = 'PENDING' AND exec_date <= DATE '2026-11-19'")
+              assert cur.fetchone()['n'] == 0, 'Ainda existem ordens vencidas'
+              cur.execute("SELECT channel,status,count(*) AS total FROM signal_deliveries WHERE signal_date = %s GROUP BY channel,status ORDER BY channel,status", (signal_date,))
+              print('Entregas dos sinais:', [dict(row) for row in cur.fetchall()])
+              cur.execute("SELECT reconciled_at IS NOT NULL AS complete FROM signal_batches WHERE signal_date = %s", (signal_date,))
+              assert cur.fetchone()['complete']
+          print('Ciclo de 16/11 concluído e sem ordens vencidas')
+          PY

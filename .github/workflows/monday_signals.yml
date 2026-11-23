@@ -35,6 +35,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Executar job de sinais
+        id: signal-job
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -65,12 +66,17 @@ jobs:
           )
           print(f'Status: {result[\"status\"]}')
           print(f'Top tickers: {result.get(\"top_tickers\", [])}')
-          if result['status'] in ('recovery_required', 'delivery_pending'):
-              raise SystemExit(f'GeracaoSinais {result[\"signal_date\"]}: {result[\"status\"]}')
+          output = os.environ.get('GITHUB_OUTPUT')
+          if output:
+              with open(output, 'a') as stream:
+                  stream.write('incident_handled=true\n')
+          if result['status'] == 'error':
+              raise SystemExit('Falha de geração registrada como incidente')
           "
 
       - name: Notificar falha
-        if: failure()
+        # O job registra incidentes por lote. Este alerta cobre falhas de infraestrutura.
+        if: failure() && steps.signal-job.outputs.incident_handled != 'true'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import logging
 import sys
-from datetime import date
+from datetime import date, datetime
 from typing import Dict, List
 
 from config.settings import SIMULATION_LABEL
 from src.db.repositories import (
     finish_run,
+    oldest_pending_reconciliation_date,
+    finish_batch_reconciliation,
     get_orders,
     get_prices,
     log_notification,
@@ -23,6 +25,7 @@ from src.db.repositories import (
 from src.notify.email_sender import send_reconcile_summary
 from src.notify.telegram_sender import send_message
 from src.jobs.trading_calendar import is_b3_trading_day, previous_b3_trading_day
+from src.jobs.signal_schedule import BRAZIL_TZ, scheduled_reconcile_date
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,19 +38,24 @@ logger = logging.getLogger(__name__)
 def run_wednesday_job(
     reconcile_date: date | None = None,
     strict_date: bool = False,
+    *,
+    started_at: datetime | None = None,
 ) -> dict:
     """
     Reconcilia somente as negociações do pregão B3 imediatamente anterior.
 
     Args:
-        reconcile_date: Data operacional (default: hoje)
+        reconcile_date: Data explícita ou último disparo agendado no horário B3.
         strict_date: Rejeita uma data sem pregão, para execuções manuais.
 
     Returns:
         Dict com resultado do job
     """
     if reconcile_date is None:
-        reconcile_date = date.today()
+        now = started_at or datetime.now(BRAZIL_TZ)
+        reconcile_date = now.astimezone(BRAZIL_TZ).date() if strict_date else scheduled_reconcile_date(now)
+        if not strict_date:
+            reconcile_date = oldest_pending_reconciliation_date(reconcile_date)
 
     run_id = start_run("portfolio_reconciliation")
     log_lines = []
@@ -87,7 +95,7 @@ def run_wednesday_job(
 
         # 2. Reconstruir posições a partir das ordens
         logger.info("2. Reconstruindo posições...")
-        cash, positions, _ = _rebuild_portfolio_from_ledger()
+        cash, positions, _ = _rebuild_portfolio_from_ledger(reconcile_date)
 
         # 3. Carregar preços atuais para valorização
         logger.info("3. Carregando preços para valorização...")
@@ -168,6 +176,7 @@ def run_wednesday_job(
         log_lines.append(f"E-mail: {'OK' if email_ok else 'FALHOU'}")
 
         logger.info("=== RECONCILIAÇÃO DE CARTEIRA CONCLUÍDA ===")
+        finish_batch_reconciliation(exec_date)
         finish_run(run_id, "success", "\n".join(log_lines))
 
         return {
@@ -197,11 +206,11 @@ def _rebuild_positions_from_orders(
     return positions
 
 
-def _rebuild_portfolio_from_ledger() -> tuple[float, Dict[str, Dict], List[str]]:
+def _rebuild_portfolio_from_ledger(as_of: date | None = None) -> tuple[float, Dict[str, Dict], List[str]]:
     """Retorna o estado oficial, derivado de todo o histórico FILLED."""
     from src.db.repositories import get_orders as _get_all_orders
     from src.execution.ledger import rebuild_portfolio_from_orders
-    return rebuild_portfolio_from_orders(_get_all_orders(status="FILLED"))
+    return rebuild_portfolio_from_orders(_get_all_orders(end_date=as_of, status="FILLED"))
 
 
 def _generate_reconcile_summary(

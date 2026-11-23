@@ -239,6 +239,95 @@ def get_signal_batch(signal_date: date) -> dict:
         return dict(cur.fetchone())
 
 
+def oldest_missing_signal_date(expected: date) -> date:
+    """Recupera lotes registrados e ainda ausentes, inclusive de outra semana."""
+    from src.jobs.trading_calendar import is_first_b3_trading_day_of_week
+
+    with get_cursor() as cur:
+        cur.execute(
+            """SELECT b.signal_date FROM signal_batches b
+               WHERE b.signal_date <= %s AND b.report IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM signals s WHERE s.signal_date = b.signal_date)
+               ORDER BY b.signal_date""",
+            (expected,),
+        )
+        candidates = [row["signal_date"] for row in cur.fetchall()]
+    return next((day for day in candidates if is_first_b3_trading_day_of_week(day)), expected)
+
+
+def record_signal_attempt(signal_date: date) -> None:
+    with get_cursor() as cur:
+        cur.execute(
+            "INSERT INTO signal_batches (signal_date) VALUES (%s) ON CONFLICT DO NOTHING",
+            (signal_date,),
+        )
+
+
+def has_later_executed_orders(signal_date: date) -> bool:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM orders WHERE status = 'FILLED' AND exec_date > %s) AS blocked",
+            (signal_date,),
+        )
+        return cur.fetchone()["blocked"]
+
+
+def has_earlier_pending_orders(signal_date: date) -> bool:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM orders WHERE status = 'PENDING' AND signal_date < %s) AS blocked",
+            (signal_date,),
+        )
+        return cur.fetchone()["blocked"]
+
+
+def get_pending_signal_reports(before: date) -> list[dict]:
+    with get_cursor() as cur:
+        cur.execute(
+            """SELECT b.signal_date, b.report FROM signal_batches b
+               WHERE b.signal_date < %s AND b.report IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM signal_deliveries d
+                             WHERE d.signal_date = b.signal_date AND d.status <> 'sent')
+               ORDER BY b.signal_date""",
+            (before,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def oldest_pending_execution_date(expected: date) -> date:
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT MIN(exec_date) AS day FROM orders WHERE status = 'PENDING' AND exec_date <= %s",
+            (expected,),
+        )
+        return cur.fetchone()["day"] or expected
+
+
+def oldest_pending_reconciliation_date(expected: date) -> date:
+    from src.jobs.trading_calendar import next_b3_trading_day
+
+    with get_cursor() as cur:
+        cur.execute(
+            """SELECT MIN(o.exec_date) AS day FROM orders o
+               JOIN signal_batches b ON b.signal_date = o.signal_date
+               WHERE o.status = 'FILLED' AND b.reconciled_at IS NULL
+                 AND o.exec_date < %s""",
+            (expected,),
+        )
+        day = cur.fetchone()["day"]
+    return next_b3_trading_day(day) if day else expected
+
+
+def finish_batch_reconciliation(exec_date: date) -> None:
+    with get_cursor() as cur:
+        cur.execute(
+            """UPDATE signal_batches b SET reconciled_at = now()
+               WHERE EXISTS (SELECT 1 FROM orders o WHERE o.signal_date = b.signal_date
+                             AND o.exec_date = %s AND o.status = 'FILLED')""",
+            (exec_date,),
+        )
+
+
 def save_weekly_plan(
     signal_date: date,
     signals: List[Dict[str, Any]],
@@ -254,6 +343,8 @@ def save_weekly_plan(
         cur.execute(
             """SELECT EXISTS (SELECT 1 FROM signals WHERE signal_date = %(day)s)
                       OR EXISTS (SELECT 1 FROM orders WHERE signal_date = %(day)s)
+                      OR EXISTS (SELECT 1 FROM orders WHERE status = 'FILLED' AND exec_date > %(day)s)
+                      OR EXISTS (SELECT 1 FROM orders WHERE status = 'PENDING' AND signal_date < %(day)s)
                       OR COALESCE(clock_timestamp() >= %(deadline)s::timestamptz, false) AS blocked""",
             {"day": signal_date, "deadline": deadline},
         )
@@ -294,19 +385,28 @@ def save_weekly_plan(
 
 
 def begin_order_negotiation(signal_date: date) -> List[Dict[str, Any]]:
-    """Registra que a negociação consultou o lote e impede geração posterior."""
+    """Bloqueia a geração apenas quando há ordens para processar."""
     with get_cursor() as cur:
         _lock_signal_batch(cur, signal_date)
-        cur.execute(
-            """UPDATE signal_batches SET negotiation_started_at = clock_timestamp()
-               WHERE signal_date = %s AND negotiation_started_at IS NULL""",
-            (signal_date,),
-        )
         cur.execute(
             "SELECT * FROM orders WHERE signal_date = %s AND status = 'PENDING' ORDER BY id",
             (signal_date,),
         )
-        return [dict(row) for row in cur.fetchall()]
+        pending = [dict(row) for row in cur.fetchall()]
+        if pending:
+            cur.execute(
+                """SELECT EXISTS (SELECT 1 FROM orders WHERE status = 'FILLED'
+                   AND exec_date > %s) AS blocked""",
+                (pending[0]["exec_date"],),
+            )
+            if cur.fetchone()["blocked"]:
+                raise ValueError("Recuperação de ordens bloqueada por execuções posteriores.")
+            cur.execute(
+                """UPDATE signal_batches SET negotiation_started_at = clock_timestamp()
+                   WHERE signal_date = %s AND negotiation_started_at IS NULL""",
+                (signal_date,),
+            )
+        return pending
 
 
 def get_pending_orders(signal_date: Optional[date] = None) -> List[Dict[str, Any]]:

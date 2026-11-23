@@ -7,7 +7,7 @@ from src.jobs.trading_calendar import next_b3_trading_day
 
 BRAZIL_TZ = ZoneInfo("America/Sao_Paulo")
 SIGNAL_TIME = time(18, 30)
-RECOVERY_CUTOFF = time(9, 30)
+RECOVERY_CUTOFF = time(18, 45)
 
 
 def expected_signal_date(now: datetime) -> date:
@@ -21,7 +21,7 @@ def expected_signal_date(now: datetime) -> date:
 
 
 def signal_deadline(signal_date: date) -> datetime:
-    """Encerra a recuperação automática antes da negociação do lote."""
+    """Horário de referência para detectar uma dependência atrasada."""
     return datetime.combine(
         next_b3_trading_day(signal_date), RECOVERY_CUTOFF, BRAZIL_TZ
     )
@@ -30,6 +30,16 @@ def signal_deadline(signal_date: date) -> datetime:
 def scheduled_order_date(now: datetime) -> date:
     """Resolve o último horário de negociação agendado em dia útil."""
     return latest_weekday_slot(now, time(18, 45))
+
+
+def scheduled_reconcile_date(now: datetime) -> date:
+    """Resolve o pregão de referência do disparo das 19h BRT."""
+    return latest_weekday_slot(now, time(19, 0))
+
+
+def scheduled_prices_date(now: datetime) -> date:
+    """Resolve o pregão de referência do disparo das 19h30 BRT."""
+    return latest_weekday_slot(now, time(19, 30))
 
 
 def latest_weekday_slot(now: datetime, scheduled_time: time) -> date:

@@ -65,6 +65,7 @@ jobs:
           result = run_tuesday_job(
               exec_date=exec_date,
               strict_date=manual,
+              recover_pending=not manual,
           )
           print(f'Status: {result[\"status\"]}')
           print(f'Ordens executadas: {result.get(\"n_executed\", 0)}')

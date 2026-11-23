@@ -1,17 +1,15 @@
 """Verifica o lote e as entregas a partir de um agendador externo."""
 
-import os
 from datetime import datetime
 
-import requests
-
-from src.db.repositories import get_signal_batch, get_signal_deliveries
+from src.db.repositories import get_signal_batch, get_signal_deliveries, oldest_missing_signal_date
 from src.jobs.signal_schedule import BRAZIL_TZ, expected_signal_date, signal_deadline
 from src.notify.email_sender import configured_email_recipients
+from src.notify.signal_incidents import report_signal_incident, resolve_signal_incident
 
 
 def check_signal_batch(now: datetime) -> str | None:
-    signal_date = expected_signal_date(now)
+    signal_date = oldest_missing_signal_date(expected_signal_date(now))
     if now < signal_deadline(signal_date):
         return None
 
@@ -35,24 +33,21 @@ def check_signal_batch(now: datetime) -> str | None:
 
 
 def main() -> int:
+    now = datetime.now(BRAZIL_TZ)
     try:
-        alert = check_signal_batch(datetime.now(BRAZIL_TZ))
+        signal_date = oldest_missing_signal_date(expected_signal_date(now))
+        alert = check_signal_batch(now)
     except Exception:
-        alert = "QuantB3: monitor independente não conseguiu consultar o estado dos sinais no banco."
+        print("QuantB3: monitor independente não conseguiu consultar o estado dos sinais no banco.")
+        return 2
     if alert is None:
+        if now >= signal_deadline(signal_date):
+            resolve_signal_incident(signal_date)
         print("QuantB3: nenhuma pendência de sinais após a janela de recuperação.")
         return 0
     print(alert)
-    webhook = os.getenv("SIGNAL_MONITOR_WEBHOOK_URL")
-    if webhook:
-        try:
-            response = requests.post(webhook, json={"text": alert}, timeout=10)
-            if response.ok:
-                return 1
-        except requests.RequestException:
-            pass
-        print("QuantB3: falha ao enviar o alerta ao webhook do monitor.")
-        return 2
+    reason = "missing_closes" if get_signal_batch(signal_date)["report"] is None else "delivery_pending"
+    report_signal_incident(signal_date, reason, alert)
     return 1
 
 

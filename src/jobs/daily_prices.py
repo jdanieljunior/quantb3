@@ -2,19 +2,21 @@
 QuantB3 — Preços e Marcação Diária a Mercado
 Mantém preços, posições e patrimônio atualizados no fechamento B3.
 
-Executado via GitHub Actions todo dia útil (~19:00 BRT).
+Executado via GitHub Actions todo dia útil às 19h30 BRT.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 from src.data.collector import update_prices
-from src.db.repositories import finish_run, get_latest_price_date, start_run
+from src.db.repositories import finish_run, get_latest_price_date, get_prices, start_run
 from src.jobs.daily_mark_to_market import mark_portfolio_to_market
+from src.jobs.signal_schedule import BRAZIL_TZ, scheduled_prices_date
+from src.jobs.trading_calendar import is_b3_trading_day
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,28 +24,39 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)],
 )
 logger = logging.getLogger(__name__)
-BRAZIL_TZ = ZoneInfo("America/Sao_Paulo")
 
 
-def run_daily_prices_job() -> dict:
+def run_daily_prices_job(
+    operational_date: date | None = None,
+    *,
+    started_at: datetime | None = None,
+) -> dict:
     """Atualiza OHLCV e registra o snapshot diário pelo fechamento B3."""
     run_id = start_run("daily_prices")
     log_lines = []
 
     try:
-        operational_date = datetime.now(BRAZIL_TZ).date()
+        if operational_date is None:
+            operational_date = scheduled_prices_date(started_at or datetime.now(BRAZIL_TZ))
         logger.info(f"=== PREÇOS E MARCAÇÃO DIÁRIA: {operational_date} ===")
+        log_lines.append(f"Data operacional: {operational_date}")
+
+        if not is_b3_trading_day(operational_date):
+            log_lines.append("SKIPPED: Data operacional sem pregão B3.")
+            finish_run(run_id, "skipped", "\n".join(log_lines))
+            return {"status": "skipped", "reason": "market_closed", "operational_date": operational_date}
 
         latest = get_latest_price_date()
         log_lines.append(f"Última data no banco: {latest}")
         logger.info(f"Última data no banco: {latest}")
 
-        n_rows = update_prices()
+        n_rows = update_prices(as_of_date=operational_date)
         log_lines.append(f"Registros atualizados: {n_rows}")
         logger.info(f"Registros atualizados: {n_rows}")
 
         latest_after_update = get_latest_price_date()
-        if latest_after_update != operational_date:
+        current_prices = get_prices(start_date=operational_date, end_date=operational_date)
+        if current_prices.empty:
             message = (
                 "Sem fechamento novo para marcação a mercado em "
                 f"{operational_date}; último disponível: {latest_after_update}."
@@ -78,5 +91,7 @@ def run_daily_prices_job() -> dict:
 
 
 if __name__ == "__main__":
-    result = run_daily_prices_job()
+    manual = os.environ.get("MANUAL_RUN", "").lower() == "true"
+    operational_date = datetime.now(BRAZIL_TZ).date() if manual else None
+    result = run_daily_prices_job(operational_date=operational_date)
     print(f"Resultado: {result}")

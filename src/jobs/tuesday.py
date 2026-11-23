@@ -17,6 +17,7 @@ from src.db.repositories import (
     fill_order,
     finish_run,
     begin_order_negotiation,
+    oldest_pending_execution_date,
     get_prices,
     log_notification,
     start_run,
@@ -47,6 +48,8 @@ def run_tuesday_job(
     exec_date: date | None = None,
     seed: int = 42,
     strict_date: bool = False,
+    *,
+    recover_pending: bool = False,
 ) -> dict:
     """
     Executa as ordens somente no pregão seguinte ao lote de sinais.
@@ -61,6 +64,8 @@ def run_tuesday_job(
     """
     if exec_date is None:
         exec_date = _brazil_today()
+    if recover_pending:
+        exec_date = oldest_pending_execution_date(exec_date)
 
     run_id = start_run("order_negotiation")
     log_lines = []
@@ -115,7 +120,9 @@ def run_tuesday_job(
         # 4. Reconstruir estado a partir do razão, nunca do último snapshot.
         from src.db.repositories import get_orders
         from src.execution.ledger import rebuild_portfolio_from_orders
-        cash, positions, _ = rebuild_portfolio_from_orders(get_orders(status="FILLED"))
+        cash, positions, _ = rebuild_portfolio_from_orders(
+            get_orders(end_date=exec_date, status="FILLED")
+        )
 
         # 5. Executar ordens
         logger.info("4. Executando ordens...")

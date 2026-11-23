@@ -21,6 +21,11 @@ from src.db.repositories import (
     get_signal_deliveries,
     claim_signal_delivery,
     finish_signal_delivery,
+    has_later_executed_orders,
+    has_earlier_pending_orders,
+    get_pending_signal_reports,
+    oldest_missing_signal_date,
+    record_signal_attempt,
     log_notification,
     save_weekly_plan,
     start_run,
@@ -29,6 +34,7 @@ from src.model.ranking import prepare_weekly_orders
 from src.model.train_predict import QuantB3Model
 from src.notify.email_sender import configured_email_recipients, send_email
 from src.notify.telegram_sender import send_message, send_report
+from src.notify.signal_incidents import report_signal_incident, resolve_signal_incident
 from src.reporting.signal_report import generate_signal_report
 from src.jobs.trading_calendar import (
     is_b3_trading_day,
@@ -36,7 +42,7 @@ from src.jobs.trading_calendar import (
     next_b3_trading_day,
 )
 from src.jobs.signal_schedule import (
-    BRAZIL_TZ, SIGNAL_TIME, expected_signal_date, latest_weekday_slot, signal_deadline,
+    BRAZIL_TZ, SIGNAL_TIME, expected_signal_date, latest_weekday_slot,
 )
 
 logging.basicConfig(
@@ -96,17 +102,21 @@ def run_monday_job(
     started_at = started_at or datetime.now(BRAZIL_TZ)
     scheduled = signal_date is None
     if scheduled:
-        signal_date = expected_signal_date(started_at)
-    deadline = signal_deadline(signal_date) if scheduled else None
-    if notify_market_closed and deadline and started_at >= deadline:
+        signal_date = oldest_missing_signal_date(expected_signal_date(started_at))
+    if notify_market_closed and scheduled:
         slot_date = latest_weekday_slot(started_at, SIGNAL_TIME)
-        if not is_b3_trading_day(slot_date):
+        if not is_b3_trading_day(slot_date) and signal_date < slot_date:
             signal_date = slot_date
 
     run_id = start_run("signal_generation")
     log_lines = [f"Data operacional: {signal_date}", f"Início: {started_at.isoformat()}"]
 
     def finish(status: str, **details) -> dict:
+        if status in ("recovery_required", "delivery_pending", "waiting_for_prices", "waiting_for_dependency", "error"):
+            reason = details.get("reason", status)
+            report_signal_incident(signal_date, reason, "\n".join(log_lines[-3:]))
+        elif status == "success":
+            resolve_signal_incident(signal_date)
         finish_run(run_id, status, "\n".join(log_lines))
         return {"status": status, "signal_date": signal_date, **details}
 
@@ -143,6 +153,14 @@ def run_monday_job(
             finish_run(run_id, "skipped", "\n".join(log_lines))
             return {"status": "skipped", "reason": "not_first_trading_day", "signal_date": signal_date}
 
+        for old_batch in get_pending_signal_reports(signal_date):
+            old_log = []
+            old_status = _deliver_report(old_batch["signal_date"], old_batch["report"], old_log)
+            if old_status == "success":
+                resolve_signal_incident(old_batch["signal_date"])
+            else:
+                report_signal_incident(old_batch["signal_date"], old_status, "\n".join(old_log))
+
         batch = get_signal_batch(signal_date)
         if batch["report"] is not None:
             log_lines.append("Lote existente. Verificando entregas pendentes.")
@@ -150,9 +168,13 @@ def run_monday_job(
         if batch["has_signals"]:
             log_lines.append("Lote anterior à migração já existe.")
             return finish("skipped", reason="legacy_batch")
-        if batch["negotiation_started_at"] or (deadline and started_at >= deadline):
-            log_lines.append("Lote pendente fora da janela de geração. Revisão necessária.")
-            return finish("recovery_required", reason="generation_window_closed")
+        record_signal_attempt(signal_date)
+        if has_earlier_pending_orders(signal_date):
+            log_lines.append("O lote aguarda a execução das ordens de um ciclo anterior.")
+            return finish("waiting_for_dependency", reason="previous_orders_pending")
+        if batch["negotiation_started_at"] or has_later_executed_orders(signal_date):
+            log_lines.append("O lote possui negociação iniciada ou operações posteriores. Revisão necessária.")
+            return finish("recovery_required", reason="later_execution")
 
         # 1. Atualizar preços
         logger.info("1. Atualizando preços...")
@@ -164,7 +186,8 @@ def run_monday_job(
         prices_df = get_prices(end_date=signal_date)
 
         if prices_df.empty:
-            raise ValueError("Sem dados de preços no banco")
+            log_lines.append(f"Sem preços disponíveis até {signal_date}. Nova tentativa necessária.")
+            return finish("waiting_for_prices", reason="missing_closes")
 
         # Pivota para formato wide
         prices = prices_df.pivot(index="date", columns="ticker", values="c")
@@ -203,19 +226,19 @@ def run_monday_job(
 
         if signal_ts not in prices.index:
             last_price_date = prices.index.max().date()
-            raise ValueError(
-                "Não há preços de fechamento para a data operacional "
-                f"{signal_date}; último pregão disponível: {last_price_date}. "
-                "Execute o job após o fechamento ou informe uma data de pregão."
-            )
+            log_lines.append(f"Sem fechamento de {signal_date}; último disponível: {last_price_date}.")
+            return finish("waiting_for_prices", reason="missing_closes")
 
         ref_prices = prices.loc[signal_ts]
         valid_closes = int(ref_prices.gt(0).sum())
         if valid_closes < N_POSITIONS:
-            raise ValueError(
+            message = (
                 f"Cobertura insuficiente em {signal_date}: {valid_closes} fechamentos "
                 f"válidos para {N_POSITIONS} posições."
             )
+            logger.warning(message)
+            log_lines.append(message)
+            return finish("waiting_for_prices", reason="missing_closes")
 
         market_events = None
         if ENABLE_MARKET_EVENT_FEATURES:
@@ -291,7 +314,7 @@ def run_monday_job(
         )
 
         logger.info("5. Persistindo sinais, ordens e relatório...")
-        order_ids = save_weekly_plan(signal_date, signals_list, orders, report, deadline)
+        order_ids = save_weekly_plan(signal_date, signals_list, orders, report, None)
         if order_ids is None:
             batch = get_signal_batch(signal_date)
             if batch["report"] is not None:
@@ -307,8 +330,8 @@ def run_monday_job(
     except Exception as e:
         logger.error(f"Erro na geração de sinais: {e}", exc_info=True)
         log_lines.append(f"ERRO: {e}")
-        finish_run(run_id, "error", "\n".join(log_lines))
-        raise
+        log_lines[-1] = "Erro na geração. Consulte o log da execução para detalhes."
+        return finish("error", reason=type(e).__name__)
 if __name__ == "__main__":
     result = run_monday_job()
     print(result.get("report", "Sem relatório"))

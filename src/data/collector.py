@@ -24,6 +24,7 @@ from config.settings import (
     YFINANCE_INITIAL_TICKERS_PER_RUN,
 )
 from src.db.repositories import get_latest_price_dates, upsert_prices
+from src.jobs.trading_calendar import is_b3_trading_day
 
 logger = logging.getLogger(__name__)
 
@@ -224,12 +225,42 @@ def update_prices(
         start = ticker_start.strftime("%Y-%m-%d")
 
         raw = _download_with_retry(ticker, start, end)
-        if raw is None or raw.empty:
-            logger.warning("  %s: sem dados", ticker)
-            continue
+        raw_last_date = None
+        df = pd.DataFrame(columns=["date", "ticker", "o", "h", "l", "c", "v"])
+        if raw is not None and not raw.empty:
+            raw_last_date = pd.Timestamp(raw.index.max()).date()
+            df = _parse_yfinance_data(raw, [ticker]).reindex(
+                columns=["date", "ticker", "o", "h", "l", "c", "v"]
+            )
 
-        df = _parse_yfinance_data(raw, [ticker])
+        valid_closes = 0
+        if not df.empty:
+            valid_closes = int(((df["date"] == reference_date) & df["c"].gt(0)).sum())
+        logger.info(
+            "%s: data solicitada=%s, última data bruta=%s, fechamentos válidos=%s",
+            ticker, reference_date, raw_last_date, valid_closes,
+        )
+
+        if as_of_date and is_b3_trading_day(as_of_date) and valid_closes == 0:
+            logger.warning("%s: consultando fechamento pontual de %s", ticker, as_of_date)
+            exact_raw = _download_with_retry(ticker, as_of_date.isoformat(), end)
+            exact_last_date = None
+            if exact_raw is not None and not exact_raw.empty:
+                exact_last_date = pd.Timestamp(exact_raw.index.max()).date()
+                exact_df = _parse_yfinance_data(exact_raw, [ticker])
+                if not exact_df.empty:
+                    exact_df = exact_df[(exact_df["date"] == as_of_date) & exact_df["c"].gt(0)]
+                    df = pd.concat([df, exact_df], ignore_index=True).drop_duplicates(
+                        subset=["date", "ticker"], keep="last",
+                    )
+            valid_closes = int(((df["date"] == as_of_date) & df["c"].gt(0)).sum())
+            logger.info(
+                "%s: consulta pontual data solicitada=%s, última data bruta=%s, fechamentos válidos=%s",
+                ticker, as_of_date, exact_last_date, valid_closes,
+            )
+
         if df.empty:
+            logger.warning("  %s: sem dados", ticker)
             continue
 
         # Remove linhas com Close nulo

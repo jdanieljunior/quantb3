@@ -1,90 +1,55 @@
-name: QuantB3 - GeracaoSinais
-
+name: QuantB3 - Migracao de incidentes
 on:
-  schedule:
-    # Dias úteis às 18:30 BRT. Só gera no primeiro pregão B3 da semana.
-    - cron: '30 21 * * 1-5'
-    # Nova tentativa em dias úteis às 08:12 BRT.
-    - cron: '12 11 * * 1-5'
   workflow_dispatch:
     inputs:
       signal_date:
-        description: 'Data de pregão para gerar o lote (YYYY-MM-DD; feriados são recusados)'
-        required: false
-        default: ''
-
+        description: Confirme com migrate-015
+        required: true
+permissions:
+  contents: read
 jobs:
-  generate-signals:
+  migrate:
+    if: github.event.inputs.signal_date == 'migrate-015'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    concurrency:
-      group: quantb3-signal-generation
-      cancel-in-progress: false
-
+    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
-
-      - name: Instalar dependências
-        run: pip install -r requirements.txt
-
-      - name: Executar job de sinais
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Testar correcoes
+        run: python -m unittest discover -s tests -q
+      - name: Migrar e verificar estado operacional
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          EMAIL_PROVIDER: ${{ secrets.EMAIL_PROVIDER }}
-          EMAIL_API_KEY: ${{ secrets.EMAIL_API_KEY }}
-          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
-          EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
-          EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
-          EMAIL_SMTP_PASSWORD: ${{ secrets.EMAIL_SMTP_PASSWORD }}
-          SIGNAL_DATE: ${{ github.event.inputs.signal_date }}
-          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          EVENING_SCHEDULE: ${{ github.event.schedule == '30 21 * * 1-5' }}
         run: |
-          python -c "
+          python - <<'PY'
           import os
-          from datetime import datetime
-          from src.jobs.monday import run_monday_job
-
-          signal_date_str = os.environ.get('SIGNAL_DATE', '')
-          signal_date = datetime.strptime(signal_date_str, '%Y-%m-%d').date() if signal_date_str else None
-
-          result = run_monday_job(
-              signal_date=signal_date,
-              strict_date=os.environ.get('MANUAL_RUN', '').lower() == 'true',
-              notify_market_closed=os.environ.get('EVENING_SCHEDULE', '').lower() == 'true',
-          )
-          print(f'Status: {result[\"status\"]}')
-          print(f'Top tickers: {result.get(\"top_tickers\", [])}')
-          if result['status'] in ('recovery_required', 'delivery_pending'):
-              raise SystemExit(f'GeracaoSinais {result[\"signal_date\"]}: {result[\"status\"]}')
-          "
-
-      - name: Notificar falha
-        if: failure()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          python -c "
-          import os, requests
-          token = os.environ.get('TELEGRAM_BOT_TOKEN', '')
-          chat_id = os.environ.get('TELEGRAM_CHAT_ID', '')
-          if token and chat_id:
-              response = requests.post(
-                  f'https://api.telegram.org/bot{token}/sendMessage',
-                  json={'chat_id': chat_id, 'text': '🚨 QuantB3: GeracaoSinais requer revisão. Consulte o log do GitHub Actions.'},
-                  timeout=10,
-              )
-              if not response.ok:
-                  raise SystemExit(f'Telegram recusou o alerta (HTTP {response.status_code})')
-          "
+          from pathlib import Path
+          from datetime import date, datetime
+          import psycopg2
+          from src.db.repositories import get_signal_batch, oldest_missing_signal_date, oldest_pending_execution_date, oldest_pending_reconciliation_date, has_later_executed_orders
+          from src.jobs.signal_schedule import BRAZIL_TZ, expected_signal_date
+          with psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=15) as conn, conn.cursor() as cur:
+              cur.execute(Path('sql/015_signal_incidents.sql').read_text(encoding='utf-8'))
+              cur.execute("SELECT count(DISTINCT ticker) FROM prices WHERE date = DATE '2026-11-16' AND c > 0 AND ticker NOT IN ('BOVA11.SA','SMAL11.SA','^BVSP')")
+              print('Cobertura valida em 16/11:', cur.fetchone()[0])
+              cur.execute("SELECT ticker, max(date), count(*) FILTER (WHERE date = DATE '2026-11-16' AND c > 0) FROM prices WHERE ticker IN ('PETR4.SA','VALE3.SA','BOVA11.SA','^BVSP') GROUP BY ticker ORDER BY ticker")
+              for row in cur.fetchall():
+                  print('Cobertura por ativo:', row)
+              cur.execute("SELECT signal_date, status, count(*) FROM orders WHERE signal_date >= DATE '2026-11-09' GROUP BY signal_date,status ORDER BY signal_date,status")
+              for row in cur.fetchall():
+                  print('Ordens por lote:', row)
+          now = datetime.now(BRAZIL_TZ)
+          day = oldest_missing_signal_date(expected_signal_date(now))
+          batch = get_signal_batch(day)
+          print('Proximo lote devido:', day)
+          print('Relatorio existente:', batch['report'] is not None)
+          print('Negociacao iniciada:', batch['negotiation_started_at'] is not None)
+          print('Operacoes posteriores:', has_later_executed_orders(day))
+          print('Proxima execucao pendente:', oldest_pending_execution_date(now.date()))
+          print('Proxima reconciliacao pendente:', oldest_pending_reconciliation_date(now.date()))
+          print('Migracao 015 e leitura operacional concluidas')
+          PY

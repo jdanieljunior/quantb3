@@ -36,6 +36,7 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INITIAL_TICKERS_PER_RUN: ${{ github.event.inputs.initial_tickers_per_run || '4' }}
+          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: python -m src.jobs.daily_prices
 
       - name: Notificar falha

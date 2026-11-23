@@ -17,6 +17,23 @@ MISSING = {"report": None, "has_signals": False, "negotiation_started_at": None}
 
 
 class SignalRecoveryTest(unittest.TestCase):
+    def setUp(self):
+        for target, options in (
+            ("oldest_missing_signal_date", {"side_effect": lambda expected: expected}),
+            ("record_signal_attempt", {}),
+            ("has_later_executed_orders", {"return_value": False}),
+            ("has_earlier_pending_orders", {"return_value": False}),
+            ("get_pending_signal_reports", {"return_value": []}),
+            ("report_signal_incident", {}),
+            ("resolve_signal_incident", {}),
+        ):
+            stub = patch.object(monday, target, **options)
+            stub.start()
+            self.addCleanup(stub.stop)
+        stub = patch.object(signal_monitor, "oldest_missing_signal_date", side_effect=lambda expected: expected)
+        stub.start()
+        self.addCleanup(stub.stop)
+
     def test_delayed_schedule_generates_monday_lot_using_monday_data(self):
         prices = pd.DataFrame([{
             "date": DAY, "ticker": "PETR4.SA", "c": 30, "h": 32, "l": 29, "v": 1000,
@@ -39,12 +56,16 @@ class SignalRecoveryTest(unittest.TestCase):
         ):
             model.return_value.score_on_date.return_value = ({}, ["PETR4.SA"])
             result = monday.run_monday_job(started_at=DELAYED)
+            late = monday.run_monday_job(
+                started_at=datetime(2026, 11, 10, 16, 49, tzinfo=BRAZIL_TZ)
+            )
+        self.assertEqual(late["status"], "success")
         self.assertEqual(result["signal_date"], DAY)
-        collect.assert_called_once_with(as_of_date=DAY)
-        read_prices.assert_called_once_with(end_date=DAY)
-        read_orders.assert_called_once_with(end_date=DAY, status="FILLED")
+        collect.assert_called_with(as_of_date=DAY)
+        read_prices.assert_called_with(end_date=DAY)
+        read_orders.assert_called_with(end_date=DAY, status="FILLED")
         self.assertEqual(prepare.call_args.kwargs["exec_date"], date(2026, 11, 10))
-        persist.assert_called_once_with(DAY, [], [], "relatório", AFTER_CUTOFF)
+        persist.assert_called_with(DAY, [], [], "relatório", None)
         self.assertIn("Data operacional: 2026-11-09", finish.call_args.args[2])
 
     def test_partial_closes_cannot_create_a_batch(self):
@@ -59,13 +80,13 @@ class SignalRecoveryTest(unittest.TestCase):
             patch.object(monday, "get_prices", return_value=prices),
             patch.object(monday, "save_weekly_plan") as persist,
         ):
-            with self.assertRaisesRegex(ValueError, "Cobertura insuficiente"):
-                monday.run_monday_job(started_at=DELAYED)
+            result = monday.run_monday_job(started_at=DELAYED)
+            self.assertEqual(result["status"], "waiting_for_prices")
+            self.assertEqual(result["reason"], "missing_closes")
         persist.assert_not_called()
 
-    def test_recovery_cannot_generate_when_window_closed_or_negotiation_started(self):
+    def test_recovery_cannot_generate_when_negotiation_started(self):
         for started_at, batch in (
-            (AFTER_CUTOFF, MISSING),
             (DELAYED, {**MISSING, "negotiation_started_at": DELAYED}),
         ):
             with (
@@ -114,6 +135,36 @@ class SignalRecoveryTest(unittest.TestCase):
             self.assertEqual(monday._deliver_report(DAY, "relatório", []), "delivery_pending")
         record.assert_not_called()
 
+    def test_new_lot_waits_for_orders_from_previous_cycle(self):
+        with (
+            patch.object(monday, "start_run", return_value=1),
+            patch.object(monday, "finish_run"),
+            patch.object(monday, "get_signal_batch", return_value=MISSING),
+            patch.object(monday, "has_earlier_pending_orders", return_value=True),
+            patch.object(monday, "update_prices") as collect,
+        ):
+            result = monday.run_monday_job(
+                started_at=datetime(2026, 11, 23, 20, 0, tzinfo=BRAZIL_TZ)
+            )
+        self.assertEqual(result["status"], "waiting_for_dependency")
+        collect.assert_not_called()
+
+    def test_missing_previous_week_remains_recoverable(self):
+        with (
+            patch.object(monday, "start_run", return_value=1),
+            patch.object(monday, "finish_run"),
+            patch.object(monday, "oldest_missing_signal_date", return_value=date(2026, 11, 16)),
+            patch.object(monday, "get_signal_batch", return_value=MISSING),
+            patch.object(monday, "update_prices") as collect,
+            patch.object(monday, "get_prices", return_value=pd.DataFrame()),
+        ):
+            result = monday.run_monday_job(
+                started_at=datetime(2026, 11, 23, 20, 0, tzinfo=BRAZIL_TZ)
+            )
+        self.assertEqual(result["signal_date"], date(2026, 11, 16))
+        self.assertEqual(result["status"], "waiting_for_prices")
+        collect.assert_called_once_with(as_of_date=date(2026, 11, 16))
+
     def test_holiday_moves_first_session_and_overnight_negotiation_keeps_previous_date(self):
         after_finados = datetime(2026, 11, 4, 0, 42, tzinfo=BRAZIL_TZ)
         self.assertEqual(expected_signal_date(after_finados), date(2026, 11, 3))
@@ -123,6 +174,8 @@ class SignalRecoveryTest(unittest.TestCase):
         with patch.object(signal_monitor, "get_signal_batch", return_value=MISSING) as batch:
             self.assertIsNone(signal_monitor.check_signal_batch(DELAYED))
             batch.assert_not_called()
-            alert = signal_monitor.check_signal_batch(AFTER_CUTOFF)
+            alert = signal_monitor.check_signal_batch(
+                datetime(2026, 11, 10, 19, 0, tzinfo=BRAZIL_TZ)
+            )
         self.assertIn("09/11/2026", alert)
         self.assertIn("ausente", alert)

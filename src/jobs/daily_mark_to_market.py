@@ -7,6 +7,7 @@ snapshots diários de posições e patrimônio com o fechamento disponível.
 from __future__ import annotations
 
 from datetime import date
+from math import isfinite
 from typing import Dict
 
 from src.db.repositories import (
@@ -36,7 +37,10 @@ def mark_portfolio_to_market(snapshot_date: date) -> Dict[str, float | int | dat
             end_date=snapshot_date,
         )
         closes = prices_df.set_index("ticker")["c"].to_dict() if not prices_df.empty else {}
-        missing = [ticker for ticker in tickers if ticker not in closes]
+        missing = [
+            ticker for ticker in tickers
+            if closes.get(ticker) is None or not isfinite(closes[ticker]) or closes[ticker] <= 0
+        ]
         if missing:
             raise ValueError(
                 "Sem fechamento para posição(ões) em "

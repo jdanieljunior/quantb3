@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import sys
 from datetime import date, datetime
+from math import isfinite
 
 import pandas as pd
 
@@ -260,6 +261,13 @@ def run_monday_job(
         cash, ledger_positions, _ = rebuild_portfolio_from_orders(
             get_orders(end_date=signal_date, status="FILLED")
         )
+        held_closes = ref_prices.reindex(list(ledger_positions))
+        missing_held = held_closes.index[~(held_closes.gt(0) & held_closes.map(isfinite))]
+        if len(missing_held):
+            message = f"Sem fechamento válido para posições em {signal_date}: {', '.join(missing_held)}."
+            logger.warning(message)
+            log_lines.append(message)
+            return finish("waiting_for_prices", reason="missing_closes")
         current_positions = [
             {
                 "ticker": ticker,
@@ -283,7 +291,7 @@ def run_monday_job(
 
         # 5. Equity para a alocação: caixa reconstruído + posições a mercado.
         pos_value = sum(
-            position["qty"] * float(ref_prices.get(ticker, position["avg_price"]))
+            position["qty"] * float(held_closes[ticker])
             for ticker, position in ledger_positions.items()
         )
         equity = cash + pos_value

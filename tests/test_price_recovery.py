@@ -20,6 +20,18 @@ def raw_prices(days):
 
 
 class PriceRecoveryTest(unittest.TestCase):
+    def test_raizen_download_uses_current_symbol_and_preserves_ledger_key(self):
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={"RAIZ4.SA": DAY}),
+            patch.object(collector, "_download_with_retry", return_value=raw_prices(["2026-11-16"])) as download,
+            patch.object(collector, "upsert_prices", return_value=1) as upsert,
+            patch.object(collector.time, "sleep"),
+        ):
+            collector.update_prices(tickers=["RAIZ4.SA"], as_of_date=DAY)
+        self.assertEqual(download.call_args.args[0], "RAIZ55.SA")
+        self.assertEqual(upsert.call_args.args[0]["ticker"].item(), "RAIZ4.SA")
+        self.assertEqual(upsert.call_args.args[0]["c"].item(), 31)
+
     def test_exact_day_download_repairs_missing_last_close(self):
         with (
             patch.object(collector, "get_latest_price_dates", return_value={"PETR4.SA": date(2026, 11, 13)}),

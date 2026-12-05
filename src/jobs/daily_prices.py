@@ -92,6 +92,9 @@ def run_daily_prices_job(
 
 if __name__ == "__main__":
     manual = os.environ.get("MANUAL_RUN", "").lower() == "true"
-    operational_date = datetime.now(BRAZIL_TZ).date() if manual else None
+    date_input = os.environ.get("OPERATIONAL_DATE", "")
+    operational_date = date.fromisoformat(date_input) if date_input else None
+    if manual and operational_date is None:
+        operational_date = datetime.now(BRAZIL_TZ).date()
     result = run_daily_prices_job(operational_date=operational_date)
     print(f"Resultado: {result}")

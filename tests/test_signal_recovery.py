@@ -85,6 +85,31 @@ class SignalRecoveryTest(unittest.TestCase):
             self.assertEqual(result["reason"], "missing_closes")
         persist.assert_not_called()
 
+    def test_missing_close_of_held_asset_defers_signals_before_sizing(self):
+        prices = pd.DataFrame([
+            {"date": DAY, "ticker": "PETR4.SA", "c": 30, "h": 32, "l": 29, "v": 1000},
+            {"date": date(2026, 11, 6), "ticker": "RAIZ4.SA", "c": 18, "h": 19, "l": 17, "v": 1000},
+        ])
+        positions = {"RAIZ4.SA": {"qty": 10, "avg_price": 18}}
+        with (
+            patch.object(monday, "start_run", return_value=1),
+            patch.object(monday, "finish_run"),
+            patch.object(monday, "get_signal_batch", return_value=MISSING),
+            patch.object(monday, "update_prices"),
+            patch.object(monday, "get_prices", return_value=prices),
+            patch("src.db.repositories.get_orders", return_value=[]),
+            patch("src.execution.ledger.rebuild_portfolio_from_orders", return_value=(2000, positions, [])),
+            patch.object(monday, "ENABLE_MARKET_EVENT_FEATURES", False),
+            patch.object(monday, "N_POSITIONS", 1),
+            patch.object(monday, "QuantB3Model") as model,
+            patch.object(monday, "prepare_weekly_orders", side_effect=ValueError("cannot convert float NaN to integer")) as prepare,
+        ):
+            model.return_value.score_on_date.return_value = ({"PETR4.SA": 1}, ["PETR4.SA"])
+            result = monday.run_monday_job(signal_date=DAY)
+        self.assertEqual(result["status"], "waiting_for_prices")
+        self.assertEqual(result["reason"], "missing_closes")
+        prepare.assert_not_called()
+
     def test_recovery_cannot_generate_when_negotiation_started(self):
         for started_at, batch in (
             (DELAYED, {**MISSING, "negotiation_started_at": DELAYED}),

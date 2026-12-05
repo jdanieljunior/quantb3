@@ -224,12 +224,16 @@ def update_prices(
 
         start = ticker_start.strftime("%Y-%m-%d")
 
-        raw = _download_with_retry(ticker, start, end)
+        # O Yahoo serve a mesma série nos dois códigos. Preserve a chave do razão.
+        provider_ticker = ticker
+        if ticker == "RAIZ4.SA" and reference_date >= date(2026, 11, 3):
+            provider_ticker = "RAIZ55.SA"
+        raw = _download_with_retry(provider_ticker, start, end)
         raw_last_date = None
         df = pd.DataFrame(columns=["date", "ticker", "o", "h", "l", "c", "v"])
         if raw is not None and not raw.empty:
             raw_last_date = pd.Timestamp(raw.index.max()).date()
-            df = _parse_yfinance_data(raw, [ticker]).reindex(
+            df = _parse_yfinance_data(raw, [provider_ticker]).assign(ticker=ticker).reindex(
                 columns=["date", "ticker", "o", "h", "l", "c", "v"]
             )
 
@@ -243,11 +247,11 @@ def update_prices(
 
         if as_of_date and is_b3_trading_day(as_of_date) and valid_closes == 0:
             logger.warning("%s: consultando fechamento pontual de %s", ticker, as_of_date)
-            exact_raw = _download_with_retry(ticker, as_of_date.isoformat(), end)
+            exact_raw = _download_with_retry(provider_ticker, as_of_date.isoformat(), end)
             exact_last_date = None
             if exact_raw is not None and not exact_raw.empty:
                 exact_last_date = pd.Timestamp(exact_raw.index.max()).date()
-                exact_df = _parse_yfinance_data(exact_raw, [ticker])
+                exact_df = _parse_yfinance_data(exact_raw, [provider_ticker]).assign(ticker=ticker)
                 if not exact_df.empty:
                     exact_df = exact_df[(exact_df["date"] == as_of_date) & exact_df["c"].gt(0)]
                     df = pd.concat([df, exact_df], ignore_index=True).drop_duplicates(

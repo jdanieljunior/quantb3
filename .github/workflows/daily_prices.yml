@@ -6,6 +6,10 @@ on:
     - cron: '30 22 * * 1-5'
   workflow_dispatch:  # Permite execução manual
     inputs:
+      operational_date:
+        description: 'Pregão a atualizar (YYYY-MM-DD, opcional)'
+        required: false
+        default: ''
       initial_tickers_per_run:
         description: 'Quantidade de tickers sem histórico para carregar (padrão: 4)'
         required: false
@@ -37,6 +41,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INITIAL_TICKERS_PER_RUN: ${{ github.event.inputs.initial_tickers_per_run || '4' }}
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          OPERATIONAL_DATE: ${{ inputs.operational_date }}
         run: python -m src.jobs.daily_prices
 
       - name: Notificar falha

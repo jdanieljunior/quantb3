@@ -10,9 +10,11 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from src.model.ranking import estimate_order_cash
+from src.jobs.trading_calendar import next_b3_trading_day
+
 from config.settings import (
-    CAPITAL,
-    N_POSITIONS,
+    ORDER_CASH_BUFFER_PCT,
     SIMULATION_LABEL,
     STOP_PCT,
     TAKE_RR,
@@ -55,7 +57,7 @@ def generate_signal_report(
     Returns:
         Relatório formatado como string
     """
-    exec_date = _next_weekday(signal_date, 1)  # terça-feira
+    exec_date = orders[0]["exec_date"] if orders else next_b3_trading_day(signal_date)
     lines = []
 
     # Cabeçalho
@@ -63,8 +65,8 @@ def generate_signal_report(
         "=" * 60,
         "QUANTB3 | RELATÓRIO SEMANAL DE SINAIS",
         f"⚠️  {SIMULATION_LABEL}",
-        f"Data de Geração: {signal_date.strftime('%d/%m/%Y')} (após o pregão de segunda)",
-        f"Execução prevista: {exec_date.strftime('%d/%m/%Y')} (terça-feira)",
+        f"Data de Geração: {signal_date.strftime('%d/%m/%Y')} (após o pregão)",
+        f"Execução prevista: {exec_date.strftime('%d/%m/%Y')}",
         f"Capital Total: {format_currency(equity)}",
         f"  Posições: {format_currency(pos_value)} | Caixa: {format_currency(cash)}",
         f"Estratégia: LightGBM_Fwd10_Sticky_LiqP10_Realistic (v2.1)",
@@ -99,10 +101,9 @@ def generate_signal_report(
     lines += [""]
 
     # 2. Carteira-alvo da semana
-    lines += ["2. CARTEIRA-ALVO DA SEMANA (Top 8 pelo score LGBM)"]
+    lines += ["2. CARTEIRA-ALVO DA SEMANA (ranking, ajustada ao caixa)"]
     lines += ["-" * 40]
 
-    target_value = equity / N_POSITIONS
     header = f"  {'Ticker':<12} {'Score':>8} {'Rank':>5} {'Preço Ref':>10} {'Qtd':>6} {'% Capital':>10}"
     lines.append(header)
     lines.append("  " + "-" * (len(header) - 2))
@@ -124,15 +125,33 @@ def generate_signal_report(
     lines += [""]
 
     # 3. Ordens recomendadas
-    lines += ["3. ORDENS RECOMENDADAS PARA TERÇA-FEIRA"]
+    lines += ["3. ORDENS DO PLANO SIMULADO"]
     lines += ["-" * 40]
 
     buys = [o for o in orders if o["side"] == "BUY"]
     sells = [o for o in orders if o["side"] == "SELL"]
     holds = [s for s in signals if s["action"] == "HOLD"]
 
+    budget = estimate_order_cash(orders, pd.Series({
+        ticker: sig["ref_price"] for ticker, sig in sig_map.items()
+    }, dtype=float), cash)
+    lines += [
+        f"  Vendas líquidas estimadas: {format_currency(budget['sells'])}",
+        f"  Compras estimadas, com custos: {format_currency(budget['buys'])}",
+        f"  Caixa projetado após as ordens: {format_currency(budget['after'])}",
+        f"  Margem de caixa usada no plano: {ORDER_CASH_BUFFER_PCT:.0%}; preços podem variar.",
+    ]
+    adjusted = [
+        sig for sig in signals
+        if sig.get("ideal_target_qty", sig["target_qty"]) > sig["target_qty"]
+    ]
+    if adjusted:
+        lines += ["  Alvos reduzidos pelo caixa (teórico → planejado):"] + [
+            f"    {sig['ticker']}: {sig['ideal_target_qty']} → {sig['target_qty']} ações"
+            for sig in adjusted
+        ]
     if buys:
-        lines += ["  COMPRAR:"]
+        lines += ["", "  COMPRAR:"]
         for o in buys:
             sig = sig_map.get(o["ticker"], {})
             ref = sig.get("ref_price", 0)
@@ -205,9 +224,8 @@ def generate_signal_report(
     lines += [
         f"  • Stop Loss: {abs(STOP_PCT)*100:.0f}% abaixo do preço de entrada",
         f"  • Take Profit: relação risco/retorno 1:{TAKE_RR}",
-        "  • Executar as ordens na TERÇA-FEIRA via homebroker",
-        "  • Preço de referência = fechamento desta segunda-feira",
-        "  • Usar mercado fracionário (Clear ou Nubank)",
+        "  • Data prevista: próximo pregão B3; preços e saldos executados podem divergir do plano",
+        "  • Preço de referência = fechamento da data do sinal",
         f"  • {SIMULATION_LABEL}",
     ]
 
@@ -221,16 +239,30 @@ def generate_trade_notes(
     executed_orders: List[Dict[str, Any]],
     cash_after: float,
     pos_value_after: float,
+    *,
+    cancelled_orders: Optional[List[Dict[str, Any]]] = None,
+    status: str = "success",
 ) -> str:
     """
-    Gera as notas de negociação após execução simulada (terça-feira).
+    Gera as notas de negociação após execução simulada.
     """
     lines = [
         "=" * 60,
         "QUANTB3 | NOTAS DE NEGOCIAÇÃO SIMULADAS",
         f"⚠️  {SIMULATION_LABEL}",
-        f"Data de Execução: {exec_date.strftime('%d/%m/%Y')} (terça-feira)",
+        f"Data de Execução: {exec_date.strftime('%d/%m/%Y')}",
         "=" * 60,
+        "",
+    ]
+
+    cancelled_orders = cancelled_orders or []
+    partial_orders = [o for o in executed_orders if o["qty"] < o.get("requested_qty", o["qty"])]
+    labels = {"success": "COMPLETA", "partial": "PARCIAL", "not_executed": "NÃO EXECUTADA"}
+    lines += [
+        f"  Execução: {labels[status]}",
+        f"  Previstas: {len(executed_orders) + len(cancelled_orders)} | "
+        f"Completas: {len(executed_orders) - len(partial_orders)} | "
+        f"Parciais: {len(partial_orders)} | Canceladas: {len(cancelled_orders)}",
         "",
     ]
 
@@ -258,6 +290,18 @@ def generate_trade_notes(
             f"R${price:>8.2f} R${volume:>10.2f} R${cost:>6.2f}"
         )
 
+    if partial_orders or cancelled_orders:
+        lines += ["", "  ORDENS PARCIAIS OU CANCELADAS:"]
+        for o in partial_orders:
+            lines.append(
+                f"    {o['ticker']} {o['side']}: {o['qty']}/{o['requested_qty']} ações "
+                f"({o.get('partial_reason', 'Quantidade ajustada na execução')})"
+            )
+        for o in cancelled_orders:
+            lines.append(
+                f"    {o['ticker']} {o['side']}: 0/{o['qty']} ações "
+                f"({o.get('reason', 'Não executada')})"
+            )
     lines += [
         "",
         f"  Total compras:  {format_currency(total_compras)}",
@@ -270,12 +314,3 @@ def generate_trade_notes(
     ]
 
     return "\n".join(lines)
-
-
-def _next_weekday(d: date, weekday: int) -> date:
-    """Retorna a próxima data com o dia da semana especificado (0=seg, 1=ter...)."""
-    days_ahead = weekday - d.weekday()
-    if days_ahead <= 0:
-        days_ahead += 7
-    from datetime import timedelta
-    return d + timedelta(days=days_ahead)

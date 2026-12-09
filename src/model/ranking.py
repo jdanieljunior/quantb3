@@ -6,18 +6,21 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Dict, List, Optional, Tuple
+from math import isfinite
+from typing import Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
 
 from config.settings import (
-    CAPITAL,
+    COST_PCT,
+    SLIPPAGE_ENTRY,
     N_POSITIONS,
     STOP_PCT,
     TAKE_RR,
     SLIPPAGE_STOP,
     SLIPPAGE_TAKE,
+    ORDER_CASH_BUFFER_PCT,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,7 +68,7 @@ def build_target_portfolio(
 
     for ticker in top_tickers:
         price = prices.get(ticker, np.nan)
-        if pd.isna(price) or price <= 0:
+        if pd.isna(price) or not isfinite(price) or price <= 0:
             logger.warning(f"Preço inválido para {ticker}: {price}")
             continue
         qty = int(target_value / price)
@@ -75,45 +78,24 @@ def build_target_portfolio(
     return orders
 
 
-def diff_portfolios(
-    current: Dict[str, int],
-    target: Dict[str, int],
-) -> Tuple[Dict[str, int], List[str], Dict[str, int]]:
-    """
-    Calcula a diferença entre carteira atual e carteira-alvo.
+def _order_unit_value(price: float, side: str) -> float:
+    """Custo bruto de compra ou receita líquida de venda, por unidade."""
+    if side == "BUY":
+        return price * (1 + SLIPPAGE_ENTRY) * (1 + COST_PCT)
+    return price * (1 - SLIPPAGE_ENTRY) * (1 - COST_PCT)
 
-    Returns:
-        (buys, sells, holds)
-        buys: ticker -> quantidade a comprar (diff positivo)
-        sells: lista de tickers a vender completamente
-        holds: ticker -> quantidade mantida
-    """
-    all_tickers = set(current.keys()) | set(target.keys())
-    buys: Dict[str, int] = {}
-    sells: List[str] = []
-    holds: Dict[str, int] = {}
 
-    for ticker in all_tickers:
-        cur_qty = current.get(ticker, 0)
-        tgt_qty = target.get(ticker, 0)
-
-        if tgt_qty == 0 and cur_qty > 0:
-            sells.append(ticker)
-        elif tgt_qty > 0 and cur_qty == 0:
-            buys[ticker] = tgt_qty
-        elif tgt_qty > 0 and cur_qty > 0:
-            diff = tgt_qty - cur_qty
-            if diff > 0:
-                buys[ticker] = diff
-                holds[ticker] = cur_qty
-            elif diff < 0:
-                # Redução de posição — trata como venda parcial
-                sells.append(ticker)
-                buys[ticker] = tgt_qty
-            else:
-                holds[ticker] = cur_qty
-
-    return buys, sells, holds
+def estimate_order_cash(orders: List[Dict], prices: pd.Series, cash: float) -> Dict[str, float]:
+    """Usa o mesmo preço de referência e os mesmos custos do dimensionamento."""
+    sells = sum(
+        o["qty"] * _order_unit_value(float(prices[o["ticker"]]), "SELL")
+        for o in orders if o["side"] == "SELL"
+    )
+    buys = sum(
+        o["qty"] * _order_unit_value(float(prices[o["ticker"]]), "BUY")
+        for o in orders if o["side"] == "BUY"
+    )
+    return {"sells": sells, "buys": buys, "after": cash + sells - buys}
 
 
 def prepare_weekly_orders(
@@ -125,79 +107,87 @@ def prepare_weekly_orders(
     signal_date: date,
     exec_date: date,
     n_positions: int = N_POSITIONS,
+    *,
+    cash: float,
 ) -> Tuple[List[Dict], List[Dict]]:
-    """
-    Prepara as ordens da semana (BUY/SELL/HOLD) para inserção no banco.
+    """Transforma a carteira teórica em um plano financiável ao preço de referência."""
+    if not isfinite(cash) or not isfinite(equity) or equity < 0:
+        raise ValueError("Caixa ou patrimônio inválido para dimensionar as ordens.")
 
-    Returns:
-        (orders_list, signals_list)
-    """
-    # Carteira atual
-    current = {p["ticker"]: p["qty"] for p in current_positions}
+    current = {p["ticker"]: int(p["qty"]) for p in current_positions}
+    for ticker in current:
+        price = prices.get(ticker, np.nan)
+        if pd.isna(price) or not isfinite(price) or price <= 0:
+            raise ValueError(f"Sem preço de referência válido para posição aberta: {ticker}")
 
-    # Carteira-alvo
-    target = build_target_portfolio(top_tickers, prices, equity, n_positions)
-
-    # Diff
-    buys, sells, holds = diff_portfolios(current, target)
-
+    ideal = build_target_portfolio(top_tickers, prices, equity, n_positions)
+    target = dict(ideal)
     orders = []
-    signals_list = []
 
-    # Rank dos tickers pelo score
-    all_tickers_ranked = list(scores.sort_values(ascending=False).index)
+    def add_order(ticker: str, side: str, qty: int) -> None:
+        orders.append({
+            "signal_date": signal_date,
+            "exec_date": exec_date,
+            "ticker": ticker,
+            "side": side,
+            "qty": qty,
+            "price": None,
+            "cost": None,
+            "status": "PENDING",
+            "note_id": None,
+        })
 
+    # Reduções e saídas vêm primeiro, inclusive posições sem score novo.
+    for ticker, qty in sorted(current.items()):
+        sell_qty = qty - ideal.get(ticker, 0)
+        if sell_qty > 0:
+            add_order(ticker, "SELL", sell_qty)
+    available = max(0.0, estimate_order_cash(orders, prices, cash)["after"])
+    budget = available * (1 - ORDER_CASH_BUFFER_PCT)
+
+    # O ranking selecionado determina a prioridade de alocação e execução.
+    for ticker in dict.fromkeys(top_tickers):
+        cur_qty = current.get(ticker, 0)
+        requested = ideal.get(ticker, 0) - cur_qty
+        if requested <= 0:
+            continue
+        unit_cost = _order_unit_value(float(prices[ticker]), "BUY")
+        qty = min(requested, int(budget / unit_cost))
+        if qty > 0:
+            add_order(ticker, "BUY", qty)
+            budget = max(0.0, budget - qty * unit_cost)
+        target[ticker] = cur_qty + qty
+        if qty < requested:
+            logger.info("%s: compra ajustada ao caixa estimado (%s de %s ações)", ticker, qty, requested)
+
+    all_tickers_ranked = dict.fromkeys([
+        *scores.sort_values(ascending=False, kind="stable").index,
+        *top_tickers, *sorted(current),
+    ])
+    signals = []
     for rank, ticker in enumerate(all_tickers_ranked, 1):
         price = prices.get(ticker, np.nan)
-        if pd.isna(price):
+        if pd.isna(price) or not isfinite(price) or price <= 0:
             continue
-
-        stop_p, take_p = compute_risk_levels(price)
-
-        # Determina ação
-        if ticker in top_tickers:
-            if ticker in buys:
-                action = "BUY"
-                qty = buys[ticker]
-            elif ticker in sells:
-                action = "SELL"
-                qty = current.get(ticker, 0)
-            else:
-                action = "HOLD"
-                qty = holds.get(ticker, target.get(ticker, 0))
+        cur_qty, target_qty = current.get(ticker, 0), target.get(ticker, 0)
+        if target_qty > cur_qty:
+            action = "BUY"
+        elif target_qty < cur_qty:
+            action = "SELL"
         else:
-            action = "OUT"
-            qty = 0
-            if ticker in sells:
-                action = "SELL"
-                qty = current.get(ticker, 0)
-
-        # Sinal
-        signals_list.append({
+            action = "HOLD" if cur_qty else "OUT"
+        stop_p, take_p = compute_risk_levels(price)
+        score = scores.get(ticker, 0)
+        signals.append({
             "signal_date": signal_date,
             "ticker": ticker,
-            "score": float(scores.get(ticker, 0)),
+            "score": float(score) if pd.notna(score) and isfinite(score) else 0.0,
             "rank": rank,
             "action": action,
-            "target_qty": target.get(ticker, 0),
+            "target_qty": target_qty,
+            "ideal_target_qty": ideal.get(ticker, 0),  # Somente para o relatório.
             "ref_price": float(price),
             "stop_price": float(stop_p),
             "take_price": float(take_p),
         })
-
-        # Ordem (apenas BUY e SELL)
-        if action in ("BUY", "SELL") and qty > 0:
-            orders.append({
-                "signal_date": signal_date,
-                "exec_date": exec_date,
-                "ticker": ticker,
-                "side": action,
-                "qty": qty,
-                "price": None,
-                "cost": None,
-                "status": "PENDING",
-                "note_id": None,
-            })
-
-    return orders, signals_list
-
+    return orders, signals

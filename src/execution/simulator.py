@@ -7,7 +7,7 @@ Executa ordens com preço probabilístico triangular (Low, Close, High)
 from __future__ import annotations
 
 import logging
-import random
+from math import isfinite
 from datetime import date
 from typing import Dict, List, Optional, Tuple
 
@@ -143,9 +143,9 @@ def execute_pending_orders(
 
     for order in sells:
         ticker = order["ticker"]
-        qty = order["qty"]
+        requested_qty = order["qty"]
 
-        if ticker not in positions:
+        if ticker not in positions or positions[ticker]["qty"] <= 0:
             logger.warning(f"Tentativa de vender {ticker} sem posição")
             skipped.append({**order, "reason": "Sem posição aberta para venda"})
             continue
@@ -156,15 +156,22 @@ def execute_pending_orders(
             skipped.append({**order, "reason": f"Sem cotação para {exec_date}"})
             continue
 
+        qty = min(requested_qty, positions[ticker]["qty"])
         ohlc = row.iloc[0].to_dict()
         local_seed = int(rng.integers(0, 999999))
-        exec_price, cost_val, note = simulate_execution(order, ohlc, local_seed)
+        exec_price, cost_val, note = simulate_execution({**order, "qty": qty}, ohlc, local_seed)
+        if not isfinite(exec_price) or exec_price <= 0:
+            skipped.append({**order, "reason": "Preço simulado inválido"})
+            continue
 
         proceeds = qty * exec_price - cost_val
         cash += proceeds
 
-        order_filled = {**order, "price": exec_price, "cost": cost_val,
+        order_filled = {**order, "qty": qty, "requested_qty": requested_qty,
+                        "price": exec_price, "cost": cost_val,
                         "status": "FILLED", "exec_date": exec_date}
+        if qty < requested_qty:
+            order_filled["partial_reason"] = "Posição disponível menor do que a venda planejada"
         executed.append(order_filled)
         notes.append(note)
 
@@ -179,7 +186,7 @@ def execute_pending_orders(
     # Depois processa compras
     for order in buys:
         ticker = order["ticker"]
-        qty = order["qty"]
+        requested_qty = qty = order["qty"]
 
         row = prices_day[prices_day["ticker"] == ticker]
         if row.empty:
@@ -191,6 +198,10 @@ def execute_pending_orders(
         local_seed = int(rng.integers(0, 999999))
         exec_price, cost_val, note = simulate_execution(order, ohlc, local_seed)
 
+        if not isfinite(exec_price) or exec_price <= 0:
+            skipped.append({**order, "reason": "Preço simulado inválido"})
+            continue
+
         total_cost = qty * exec_price + cost_val
         if total_cost > cash:
             # Ajusta quantidade para o caixa disponível
@@ -199,7 +210,6 @@ def execute_pending_orders(
                 logger.warning(f"Caixa insuficiente para {ticker}")
                 skipped.append({**order, "reason": "Caixa insuficiente para compra"})
                 continue
-            total_cost = qty * exec_price + cost_val
             order = {**order, "qty": qty}
             exec_price, cost_val, note = simulate_execution(order, ohlc, local_seed)
             total_cost = qty * exec_price + cost_val
@@ -230,8 +240,11 @@ def execute_pending_orders(
                 "take": take_p,
             }
 
-        order_filled = {**order, "price": exec_price, "cost": cost_val,
+        order_filled = {**order, "requested_qty": requested_qty,
+                        "price": exec_price, "cost": cost_val,
                         "status": "FILLED", "exec_date": exec_date}
+        if qty < requested_qty:
+            order_filled["partial_reason"] = "Caixa insuficiente para a quantidade planejada"
         executed.append(order_filled)
         notes.append(note)
 

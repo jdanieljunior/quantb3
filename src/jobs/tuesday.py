@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import sys
 from datetime import date, datetime
-from typing import Dict
 from zoneinfo import ZoneInfo
 from src.data.collector import update_prices
 from src.db.repositories import (
@@ -169,8 +168,25 @@ def run_tuesday_job(
             n_positions=len(new_positions),
         )
 
-        log_lines.append(f"Ordens executadas: {len(executed)}")
-        log_lines.append(f"Ordens canceladas: {len(cancelled)}")
+        n_partial = sum(o["qty"] < o.get("requested_qty", o["qty"]) for o in executed)
+        n_full = len(executed) - n_partial
+        status = "not_executed" if not executed else (
+            "partial" if cancelled or n_partial else "success"
+        )
+        execution_summary = (
+            f"Execução {status}: {len(pending)} ordens previstas | "
+            f"{n_full} completas | {n_partial} parciais | {len(cancelled)} canceladas"
+        )
+        logger.info(execution_summary)
+        log_lines.append(execution_summary)
+        for order in executed:
+            if order["qty"] < order.get("requested_qty", order["qty"]):
+                log_lines.append(
+                    f"{order['ticker']} {order['side']}: {order['qty']}/{order['requested_qty']} "
+                    f"ações ({order['partial_reason']})"
+                )
+        for order in cancelled:
+            log_lines.append(f"{order['ticker']} {order['side']}: {order['reason']}")
         log_lines.append(f"Equity após execução: R$ {new_equity:.2f}")
 
         # 9. Gerar notas de negociação
@@ -180,6 +196,8 @@ def run_tuesday_job(
             executed_orders=executed,
             cash_after=new_cash,
             pos_value_after=new_pos_value,
+            cancelled_orders=cancelled,
+            status=status,
         )
 
         # 10. Enviar notificações
@@ -198,12 +216,15 @@ def run_tuesday_job(
         log_lines.append(f"E-mail: {'OK' if email_ok else 'FALHOU'}")
 
         logger.info("=== NEGOCIAÇÃO DE ORDENS CONCLUÍDA ===")
-        finish_run(run_id, "success", "\n".join(log_lines))
+        finish_run(run_id, status, "\n".join(log_lines))
 
         return {
-            "status": "success",
+            "status": status,
             "exec_date": exec_date,
+            "n_planned": len(pending),
             "n_executed": len(executed),
+            "n_full": n_full,
+            "n_partial": n_partial,
             "n_cancelled": len(cancelled),
             "new_equity": new_equity,
             "notes": trade_notes,

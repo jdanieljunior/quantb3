@@ -67,6 +67,7 @@ SLIPPAGE_ENTRY = 0.0005
 SLIPPAGE_STOP = 0.0010
 SLIPPAGE_TAKE = 0.0005
 COST_PCT = 0.0003  # emolumentos B3
+ORDER_CASH_BUFFER_PCT = 0.01  # margem na projeção; não garante o preço do pregão seguinte
 
 # =============================================================================
 # CALENDÁRIO OPERACIONAL

@@ -306,6 +306,8 @@ def run_monday_job(
             equity=equity,
             signal_date=signal_date,
             exec_date=exec_date,
+            n_positions=N_POSITIONS,
+            cash=cash,
         )
 
         logger.info("4. Gerando relatório...")

@@ -955,3 +955,33 @@ def get_runs(limit: int = 20) -> List[Dict[str, Any]]:
             (limit,)
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+# =============================================================================
+# AUDITORIA DE DECISÕES (sql/016_decision_audit.sql)
+# =============================================================================
+
+def record_decision_audit(record: Dict[str, Any]) -> bool:
+    """Grava um registro de auditoria. Retorna False se o mesmo conteúdo já existia."""
+    with get_cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO public.decision_audit (
+                signal_date, decision_type, schema_version, model_fingerprint,
+                code_version, params, universe, universe_hash, payload, content_hash
+            ) VALUES (
+                %(signal_date)s, %(decision_type)s, %(schema_version)s, %(model_fingerprint)s,
+                %(code_version)s, %(params)s::jsonb, %(universe)s, %(universe_hash)s,
+                %(payload)s::jsonb, %(content_hash)s
+            )
+            ON CONFLICT ON CONSTRAINT decision_audit_content_unique DO NOTHING
+            RETURNING id
+            """,
+            {
+                **record,
+                "params": json.dumps(record["params"], sort_keys=True, default=str),
+                "payload": json.dumps(record["payload"], sort_keys=True, default=str),
+                "universe": list(record["universe"]),
+            },
+        )
+        return cur.fetchone() is not None

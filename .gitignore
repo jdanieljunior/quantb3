@@ -54,3 +54,7 @@ htmlcov/
 
 # Distribuição
 *.whl
+
+# Credenciais locais (nunca versionar)
+tok.txt
+*.token

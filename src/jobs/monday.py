@@ -6,6 +6,7 @@ Gera sinais semanais no primeiro pregão B3 da semana, relatório e notificaçõ
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from datetime import date, datetime
 from math import isfinite
@@ -28,9 +29,11 @@ from src.db.repositories import (
     oldest_missing_signal_date,
     record_signal_attempt,
     log_notification,
+    record_decision_audit,
     save_weekly_plan,
     start_run,
 )
+from src.audit.decision_log import build_decision_record
 from src.model.ranking import prepare_weekly_orders
 from src.model.train_predict import QuantB3Model
 from src.notify.email_sender import configured_email_recipients, send_email
@@ -52,6 +55,45 @@ logging.basicConfig(
     handlers=[logging.StreamHandler(sys.stdout)],
 )
 logger = logging.getLogger(__name__)
+
+def _record_signal_audit(
+    signal_date: date,
+    top_tickers: list[str],
+    signals_list: list[dict],
+    orders: list[dict],
+    universe,
+    log_lines: list[str],
+) -> None:
+    """Registra sinal, modelo, parâmetros e universo (sql/016_decision_audit.sql).
+
+    Falha de auditoria não bloqueia o envio do sinal, mas fica registrada no log
+    do job. Se a migração ainda não estiver aplicada, a mensagem aparece aqui.
+    """
+    try:
+        record = build_decision_record(
+            decision_type="signal_plan",
+            signal_date=signal_date,
+            universe=universe,
+            payload={
+                "top_tickers": list(top_tickers),
+                "orders": [
+                    {"ticker": o["ticker"], "side": o["side"], "qty": int(o["qty"])}
+                    for o in orders
+                ],
+                "signals": [
+                    {"ticker": s["ticker"], "rank": int(s["rank"]), "action": s["action"],
+                     "target_qty": int(s["target_qty"]), "ideal_target_qty": int(s["ideal_target_qty"])}
+                    for s in signals_list
+                ],
+            },
+            code_version=os.getenv("GITHUB_SHA") or None,
+        )
+        inserted = record_decision_audit(record)
+        log_lines.append("Auditoria: registrada" if inserted else "Auditoria: já registrada")
+    except Exception as e:
+        logger.error("Auditoria do sinal não gravada: %s", type(e).__name__)
+        log_lines.append(f"Auditoria não gravada: {type(e).__name__}")
+
 
 def _deliver_report(signal_date: date, report: str, log_lines: list[str]) -> str:
     date_str = signal_date.strftime("%d/%m/%Y")
@@ -345,6 +387,10 @@ def run_monday_job(
             return finish("recovery_required", reason="generation_blocked")
 
         log_lines.append(f"Sinais: {len(signals_list)} | Ordens: {len(order_ids)}")
+        _record_signal_audit(
+            signal_date, top_tickers, signals_list, orders,
+            universe=ref_prices[ref_prices.gt(0)].dropna().index, log_lines=log_lines,
+        )
         logger.info("6. Enviando notificações...")
         status = _deliver_report(signal_date, report, log_lines)
         return finish(status, top_tickers=top_tickers, n_orders=len(order_ids), report=report)

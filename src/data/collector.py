@@ -74,6 +74,13 @@ class PriceUpdateReport:
         return not self.missing_close and not self.quarantined
 
 
+def exclude_blacklisted(prices_df: pd.DataFrame) -> pd.DataFrame:
+    """Remove da base de preços os tickers da blacklist (ex.: RAIZ4.SA)."""
+    if prices_df.empty:
+        return prices_df
+    return prices_df[~prices_df["ticker"].isin(YFINANCE_TICKER_BLACKLIST)]
+
+
 MARKET_WIDE_MIN_TICKERS = 3
 
 

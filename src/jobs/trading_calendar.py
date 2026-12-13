@@ -31,8 +31,9 @@ def _easter_sunday(year: int) -> date:
 def b3_holidays(year: int) -> set[date]:
     """Retorna os dias sem sessão regular de negociação da B3 no ano.
 
-    Quarta-feira de Cinzas e vésperas com sessão reduzida permanecem como
-    pregão, pois possuem fechamento diário.
+    Quarta-feira de Cinzas permanece como pregão (sessão em horário especial).
+    As vésperas de Natal (24/12) e Ano Novo (31/12) não têm sessão de
+    negociação, conforme o calendário oficial da B3 de 2026.
     """
     easter = _easter_sunday(year)
     return {
@@ -48,7 +49,9 @@ def b3_holidays(year: int) -> set[date]:
         date(year, 11, 2),            # Finados
         date(year, 11, 15),           # Proclamação da República
         date(year, 11, 20),           # Consciência Negra
+        date(year, 12, 24),           # Véspera de Natal (sem sessão de negociação)
         date(year, 12, 25),           # Natal
+        date(year, 12, 31),           # Véspera de Ano Novo (sem sessão de negociação)
     }
 
 

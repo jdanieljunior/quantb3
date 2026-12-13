@@ -27,7 +27,12 @@ from config.settings import (
     N_POSITIONS,
 )
 from src.events.features import EVENT_FEATURE_NAMES
-from src.features.engineering import build_features, build_panel, get_latest_features
+from src.features.engineering import (
+    build_features,
+    build_panel,
+    get_latest_features,
+    liquidity_threshold_by_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +81,9 @@ class QuantB3Model:
         self.panel = build_panel(
             self.features, self.fwd_10, self.vol_ma21, self.feature_names
         )
-        self.vol_threshold = float(
-            self.panel["vol_ma21"].quantile(self.liq_percentile)
+        # Limiar de liquidez por data (P10 cross-sectional), sem look-ahead.
+        self.liq_threshold = liquidity_threshold_by_date(
+            self.vol_ma21, self.liq_percentile
         )
 
     def _train_lgbm(self, X: np.ndarray, y: np.ndarray) -> lgb.LGBMRegressor:
@@ -120,7 +126,8 @@ class QuantB3Model:
                 continue
 
             # Filtro de liquidez
-            test_liq = test[test["vol_ma21"] >= self.vol_threshold]
+            threshold = self.liq_threshold.get(mon, np.nan)
+            test_liq = test[test["vol_ma21"] >= threshold]
             if len(test_liq) < self.n_positions:
                 test_liq = test
 
@@ -202,7 +209,7 @@ class QuantB3Model:
             self.volumes,
             self.benchmark,
             date,
-            self.vol_threshold,
+            self.liq_threshold.get(date, np.nan),
             self.market_events if self.use_market_events else None,
             self.feature_names,
         )

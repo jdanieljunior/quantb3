@@ -13,7 +13,7 @@ from math import isfinite
 import pandas as pd
 
 from config.settings import ENABLE_MARKET_EVENT_FEATURES, N_POSITIONS
-from src.data.collector import update_prices
+from src.data.collector import find_stale_tickers, update_prices
 from src.db.repositories import (
     finish_run,
     get_prices,
@@ -181,6 +181,16 @@ def run_monday_job(
         logger.info("1. Atualizando preços...")
         n_rows = update_prices(as_of_date=signal_date)
         log_lines.append(f"Preços atualizados: {n_rows} registros")
+
+        # Congela a geração se algum ativo do universo não tem fechamento do
+        # pregão do lote: rankear com preço defasado ou ausente seria operar
+        # com dado velho.
+        stale = find_stale_tickers(signal_date)
+        if stale:
+            raise ValueError(
+                f"Lote de {signal_date} congelado: sem fechamento de "
+                f"{signal_date} para {', '.join(stale)}"
+            )
 
         # 2. Carregar dados do banco
         logger.info("2. Carregando dados...")

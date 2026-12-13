@@ -18,7 +18,22 @@ load_dotenv()
 # CAPITAL E CARTEIRA
 # =============================================================================
 CAPITAL = 2000.0
-N_POSITIONS = 8
+
+# Carteira enxuta configurável. Os padrões reproduzem o comportamento de produção
+# (8 posições, banda 4, peso igual). Alterar por variável de ambiente só com
+# medição de turnover e custo; ver docs/CARTEIRA_CONFIGURAVEL.md.
+N_POSITIONS = int(os.getenv("N_POSITIONS", "8"))
+# Banda de troca: um nome da carteira só sai se cair para o posto N + banda.
+# 0 = top-N puro (sem histerese).
+PORTFOLIO_BAND = int(os.getenv("PORTFOLIO_BAND", "4"))
+# "equal": peso igual. "inv_vol": peso proporcional a 1/volatilidade (21 pregões).
+PORTFOLIO_WEIGHTING = os.getenv("PORTFOLIO_WEIGHTING", "equal").strip().lower()
+if PORTFOLIO_WEIGHTING not in ("equal", "inv_vol"):
+    raise ValueError(f"PORTFOLIO_WEIGHTING inválido: {PORTFOLIO_WEIGHTING!r} (use equal ou inv_vol)")
+if N_POSITIONS < 1:
+    raise ValueError(f"N_POSITIONS deve ser >= 1, recebido {N_POSITIONS}")
+if PORTFOLIO_BAND < 0:
+    raise ValueError(f"PORTFOLIO_BAND deve ser >= 0, recebido {PORTFOLIO_BAND}")
 
 # =============================================================================
 # MODELO LGBM (Memorial v2.1 — CONGELADO)
@@ -26,7 +41,7 @@ N_POSITIONS = 8
 FORWARD_DAYS = 10
 TRAIN_MIN_DAYS = 378
 LIQ_PERCENTILE = 0.10
-STICKY_BUFFER = 4
+STICKY_BUFFER = PORTFOLIO_BAND  # mesma banda de troca usada pelo modelo de produção
 
 LGBM_PARAMS = dict(
     n_estimators=150,

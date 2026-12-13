@@ -12,7 +12,7 @@ from math import isfinite
 
 import pandas as pd
 
-from config.settings import ENABLE_MARKET_EVENT_FEATURES, N_POSITIONS
+from config.settings import ENABLE_MARKET_EVENT_FEATURES, N_POSITIONS, PORTFOLIO_WEIGHTING
 from src.data.collector import exclude_blacklisted, find_stale_tickers, update_prices
 from src.db.repositories import (
     finish_run,
@@ -310,6 +310,10 @@ def run_monday_job(
 
         # 6. Gerar ordens e sinais
         exec_date = next_b3_trading_day(signal_date)
+        # Volatilidade de 21 pregões (mesma definição de vol_21 do modelo), só se usada.
+        volatility = None
+        if PORTFOLIO_WEIGHTING == "inv_vol":
+            volatility = prices.loc[:signal_ts].pct_change().rolling(21).std().loc[signal_ts]
         orders, signals_list = prepare_weekly_orders(
             top_tickers=top_tickers,
             scores=scores,
@@ -320,6 +324,8 @@ def run_monday_job(
             exec_date=exec_date,
             n_positions=N_POSITIONS,
             cash=cash,
+            weighting=PORTFOLIO_WEIGHTING,
+            volatility=volatility,
         )
 
         logger.info("4. Gerando relatório...")

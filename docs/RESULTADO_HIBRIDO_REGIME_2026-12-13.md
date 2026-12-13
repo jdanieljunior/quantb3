@@ -6,8 +6,8 @@ Pré-registro: `docs/PREREGISTRO_HIBRIDO_REGIME_2026-12-13.md` (commitado antes 
 
 **Nenhum híbrido passa a regra de sucesso.** Em termos do pré-registro: "sem sinal robusto nos híbridos testados".
 
-- **H1 (regime puro):** holdout 19,5% vs BOVA11 20,5%. Falha no critério 1.
-- **H2 (proteção parcial na baixa):** holdout 17,7% vs 20,5%. Falha no critério 1.
+- **H1 (regime puro):** holdout 19,5% vs BOVA11 20,5%. Falha no critério 1, apesar de passar em MDD e estabilidade.
+- **H2 (proteção parcial na baixa):** holdout 17,7% vs 20,5%. Falha no critério 1, com MDD e estabilidade dentro da regra.
 - **H3 (lateral com 50% em caixa):** holdout 21,6% vs 20,5%, MDD -12,2% vs -20,5%, estabilidade 3 de 4 anos. Passa 1, 2 e 4, mas **falha no critério 3**: com custo 2x ficou em 20,4% contra 20,5% do BOVA11. A diferença é de 0,2 ponto percentual, o que é ruído. Não aprovado.
 
 ## O que explica o resultado
@@ -30,8 +30,8 @@ No holdout, a baixa aparece em 10 semanas, distribuídas em três blocos: agosto
 
 | Carteira | Retorno líquido | BOVA11 | MDD | MDD BOVA11 | 2x custo | Anos batidos (de 4) |
 |---|---|---|---|---|---|---|
-| H1 regime puro | 19,5% | 20,5% | -12,7% | -20,5% | 18,1% | 2 (2023, 2026) |
-| H2 proteção parcial | 17,7% | 20,5% | -13,9% | -20,5% | 16,4% | 2 (2023, 2026) |
+| H1 regime puro | 19,5% | 20,5% | -12,7% | -20,5% | 18,1% | 3 (2023, 2024, 2026) |
+| H2 proteção parcial | 17,7% | 20,5% | -13,9% | -20,5% | 16,4% | 3 (2023, 2024, 2026) |
 | H3 lateral reduzida | 21,6% | 20,5% | -12,2% | -20,5% | 20,4% | 3 (2023, 2024, 2026) |
 
 Os períodos, anos, desenvolvimento e janela isolada estão em `hibrido_resumo.csv` (na pasta de projeto `CockpitB3/hibrido_regime/`).

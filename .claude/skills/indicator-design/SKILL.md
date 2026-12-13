@@ -1,67 +1,66 @@
 ---
 name: indicator-design
-description: Interactive skill for designing custom technical indicators from a trading hypothesis. Claude asks about the hypothesis, helps operationalize it, and generates vectorized pandas implementations. Use when starting from a discretionary trading idea and wanting to test it systematically.
+description: Ajuda a transformar uma hipótese discricionária sobre ações da B3 em indicador vetorizado testável, sem olhar para o futuro e com calendário de pregões. Use ao começar de uma ideia de trading e querer testá-la sistematicamente.
 ---
 
-# Indicator Design Skill
+# Indicator Design (B3)
 
-Help the user turn a discretionary trading hypothesis into a vectorized, testable indicator.
+Adaptado da skill de cripto do projeto (licença MIT, ver `quant-LICENSE.txt`). Ajude a transformar a hipótese em indicador testável.
 
-## Flow
+## Fluxo
 
-### 1. Extract the hypothesis
-Ask:
-- What pattern are you trying to capture in one sentence?
-- When is the pattern "on"? What market condition?
-- What is the expected return when the pattern fires?
-- Roughly how often does it fire historically?
+### 1. Extrair a hipótese
+Pergunte:
+- Qual padrão você quer capturar, em uma frase?
+- Quando ele está ativo? Em qual regime (juros em queda, dólar, volatilidade do IBOV)?
+- Qual retorno esperado quando ele dispara, e em qual horizonte (o projeto usa 10 pregões)?
+- Com que frequência ele dispara no histórico?
 
-### 2. Operationalize
-Convert verbal description to measurable quantities:
-- "High volume" → `volume > rolling_quantile(volume, 90, window=20)`
-- "Breakout" → `close > rolling_max(high, window=N).shift(1)`
-- "Exhaustion" → `rsi(close, 14) > 80 and rsi(close, 14).shift(1) > 80`
+### 2. Operacionalizar
+Converta o texto em quantidades mensuráveis, sempre sobre dados já conhecidos no fechamento do sinal:
+- "Volume alto" → `volume_fin_21d > quantil_rolling(volume_fin, 90, janela=252).shift(1)` (volume financeiro, não em ações)
+- "Rompimento" → `close > max_rolling(high, N).shift(1)`
+- "Sobrevendido" → `rsi(close, 14) < 30` e o RSI anterior também abaixo de 30
 
-Push back on fuzzy language. Ask for concrete thresholds.
+Peça limiares concretos. Recuse "forte", "fraco" sem número.
 
-### 3. Implement — vectorized, no loops
-
+### 3. Implementar, vetorizado, sem laço
 ```python
 import pandas as pd
 
-def indicator(df: pd.DataFrame, window: int = 20, quantile: float = 0.9) -> pd.Series:
-    """One-liner describing what this indicator outputs (signal series, bool series, score)."""
-    # implementation — pure pandas, no .apply, no Python loops
+def indicador(df: pd.DataFrame, janela: int = 21, quantil: float = 0.9) -> pd.Series:
+    """Uma linha dizendo o que sai: sinal {-1, 0, 1}, probabilidade [0, 1] ou escore."""
+    # pandas puro: sem .apply e sem for sobre barras
     ...
-    return signal
+    return sinal
 ```
 
-Rules:
-- Pure pandas operations. No `for` loops over bars.
-- Return `pd.Series` aligned with input index.
-- Use `.shift(1)` for any rolling computation used at decision time — no look-ahead.
-- Document whether the signal is {-1, 0, 1}, probability [0, 1], or raw score.
+Regras:
+- Operações pandas puras. Sem `for` sobre barras.
+- Retorne `pd.Series` alinhada ao índice (datas de pregão).
+- Todo cálculo rolante usado na decisão começa com `.shift(1)`. Para o sinal de segunda-feira, use o fechamento de segunda, mas a execução é a abertura da terça seguinte.
+- Universo transversal: normalize por data (rank ou z-score por data) e use apenas ações com liquidez causal naquela data.
+- Use o calendário de pregões B3 para janelas. Janela de "21 dias" é 21 pregões, não dias corridos.
 
-### 4. Validate
-Before the user tests it, check:
-- Does the signal fire at the expected frequency?
-- Is it well-distributed across regimes?
-- Does it correlate with known factors (trend, vol, momentum)?
+### 4. Validar
+- O sinal dispara com a frequência esperada?
+- Está distribuído pelos regimes ou concentrado em um ano?
+- Qual a correlação com fator conhecido (momento 12-1, volatilidade, beta, tamanho)? Se for só fator disfarçado, diga.
 
-Generate this sanity-check code:
-
+Código de sanidade:
 ```python
-print(f"fires: {signal.sum()} of {len(signal)} bars ({signal.mean():.2%})")
-print(f"by year: {signal.groupby(df.index.year).mean()}")
-print(f"corr with returns: {signal.corr(df['close'].pct_change().shift(-1))}")
+print(f"dispara: {sinal.sum()} de {len(sinal)} ({sinal.mean():.2%})")
+print(f"por ano: {sinal.groupby(df.index.year).mean()}")
+print(f"corr com retorno futuro de 10 pregões: {sinal.corr(retorno_fwd_10)}")
 ```
 
-### 5. Next step
-Suggest the user feed the signal to `backtest-review` skill next.
+### 5. Próximo passo
+Passe o sinal para `backtest-review`. Se for usado no backtest walk-forward do projeto, respeite a purga de 10 pregões e o pré-registro em `docs/`.
 
-## Anti-patterns to reject
+## Anti-padrões a recusar
 
-- "Use ML to detect the pattern" — no. Operationalize first, test edge, THEN consider ML.
-- "Let the algorithm find the best threshold" — no. Threshold per hypothesis, test out-of-sample.
-- Indicators with >3 parameters — push back, ask to simplify.
-- Indicators combining >4 conditions with AND — almost guaranteed overfit; ask what each condition adds.
+- "Usar ML para achar o padrão": não. Operacionalize, teste a borda fora da amostra, só depois pense em modelo.
+- "Deixar o algoritmo escolher o limiar": não. Um limiar por hipótese, testado fora da amostra.
+- Indicador com mais de 3 parâmetros: peça para simplificar.
+- Mais de 4 condições com E: quase garante sobreajuste. Pergunte o que cada condição acrescenta.
+- Sinal decidido com fechamento do dia e executado no mesmo fechamento: viés de antecipação.

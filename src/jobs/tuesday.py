@@ -10,7 +10,7 @@ import logging
 import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
-from src.data.collector import update_prices
+from src.data.collector import find_stale_tickers, update_prices
 from src.db.repositories import (
     cancel_order,
     fill_order,
@@ -105,6 +105,15 @@ def run_tuesday_job(
         logger.info("2. Atualizando preços...")
         n_rows = update_prices(as_of_date=exec_date)
         log_lines.append(f"Preços atualizados: {n_rows} registros")
+
+        # Congela a execução se algum ativo do universo não tem fechamento do
+        # dia de execução: não negociar com preço defasado.
+        stale = find_stale_tickers(exec_date)
+        if stale:
+            raise ValueError(
+                f"Execução de {exec_date} congelada: sem fechamento de "
+                f"{exec_date} para {', '.join(stale)}"
+            )
 
         # 3. Carregar OHLCV do dia de execução
         logger.info("3. Carregando OHLCV do dia...")

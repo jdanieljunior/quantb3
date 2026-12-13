@@ -130,6 +130,10 @@ YFINANCE_TICKER_BLACKLIST = frozenset({
     "AZUL4.SA", "BRFS3.SA", "CCRO3.SA", "CIEL3.SA", "CPLE6.SA",
     "CRFB3.SA", "ELET3.SA", "ELET6.SA", "EMBR3.SA", "GOLL4.SA",
     "JBSS3.SA",
+    # TEMPORÁRIO (2026-12-13): RAIZ4.SA com série quebrada (0,25 -> 17,5,
+    # fator 70) e sem fechamento desde 05/12. Fora da coleta para que o lote
+    # de segunda-feira não congele. Reverter após verificar o histórico.
+    "RAIZ4.SA",
 })
 
 # =============================================================================

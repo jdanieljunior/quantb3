@@ -21,7 +21,9 @@ def raw_prices(days):
 
 class PriceRecoveryTest(unittest.TestCase):
     def test_raizen_download_uses_current_symbol_and_preserves_ledger_key(self):
+        # RAIZ4.SA está temporariamente na blacklist; o teste verifica o mapeamento.
         with (
+            patch.object(collector, "YFINANCE_TICKER_BLACKLIST", frozenset()),
             patch.object(collector, "get_latest_price_dates", return_value={"RAIZ4.SA": DAY}),
             patch.object(collector, "_download_with_retry", return_value=raw_prices(["2026-11-16"])) as download,
             patch.object(collector, "upsert_prices", return_value=1) as upsert,

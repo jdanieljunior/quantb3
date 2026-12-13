@@ -55,14 +55,14 @@ class CollectorQuarantineTest(unittest.TestCase):
     def test_quarantined_ticker_is_not_written_and_is_reported(self):
         bad = raw_frame(["2026-12-10", "2026-12-11"], [0.25, 17.5])
         with (
-            patch.object(collector, "get_latest_price_dates", return_value={"RAIZ4.SA": date(2026, 12, 9)}),
+            patch.object(collector, "get_latest_price_dates", return_value={"TEST3.SA": date(2026, 12, 9)}),
             patch.object(collector, "_download_with_retry", return_value=bad),
             patch.object(collector, "upsert_prices", return_value=2) as upsert,
             patch.object(collector.time, "sleep"),
         ):
-            report = collector.collect_prices(tickers=["RAIZ4.SA"], as_of_date=DAY)
+            report = collector.collect_prices(tickers=["TEST3.SA"], as_of_date=DAY)
         upsert.assert_not_called()
-        self.assertEqual(report.quarantined, ["RAIZ4.SA"])
+        self.assertEqual(report.quarantined, ["TEST3.SA"])
         self.assertFalse(report.ok)
         self.assertTrue(report.quarantine_details)
 
@@ -86,6 +86,16 @@ class CollectorQuarantineTest(unittest.TestCase):
             patch.object(collector.time, "sleep"),
         ):
             self.assertIsInstance(collector.update_prices(tickers=["PETR4.SA"], as_of_date=DAY), int)
+
+
+class TemporaryBlacklistTest(unittest.TestCase):
+    def test_raizen_is_excluded_from_collection_until_reviewed(self):
+        from config.settings import YFINANCE_TICKER_BLACKLIST
+        self.assertIn("RAIZ4.SA", YFINANCE_TICKER_BLACKLIST)
+
+    def test_blacklisted_ticker_does_not_block_the_gate(self):
+        with patch.object(collector, "get_latest_price_dates", return_value={}):
+            self.assertNotIn("RAIZ4.SA", collector.find_stale_tickers(DAY, ["RAIZ4.SA"]))
 
 
 class StaleTickerGateTest(unittest.TestCase):

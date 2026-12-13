@@ -159,6 +159,18 @@ class RankingExclusionTest(unittest.TestCase):
         self.assertEqual(list(out["ticker"]), ["PETR4.SA"])
 
 
+class TuesdayBlacklistTest(unittest.TestCase):
+    def test_blacklisted_pending_orders_are_split_out_before_execution(self):
+        from src.jobs import tuesday
+        orders = [
+            {"id": 1, "ticker": "RAIZ4.SA", "side": "BUY", "qty": 100},
+            {"id": 2, "ticker": "PETR4.SA", "side": "BUY", "qty": 10},
+        ]
+        kept, blocked = tuesday.split_blacklisted_orders(orders)
+        self.assertEqual([o["id"] for o in kept], [2])
+        self.assertEqual([o["id"] for o in blocked], [1])
+
+
 class StaleTickerGateTest(unittest.TestCase):
     def test_stale_and_blacklisted_tickers(self):
         latest = {"PETR4.SA": DAY, "VALE3.SA": date(2026, 12, 10)}

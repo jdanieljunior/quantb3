@@ -10,6 +10,7 @@ import logging
 import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
+from config.settings import YFINANCE_TICKER_BLACKLIST
 from src.data.collector import find_stale_tickers, update_prices
 from src.db.repositories import (
     cancel_order,
@@ -36,6 +37,14 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BRAZIL_TZ = ZoneInfo("America/Sao_Paulo")
+
+
+
+def split_blacklisted_orders(orders):
+    """Separa (ordens executáveis, ordens de ticker na blacklist de preços)."""
+    kept = [o for o in orders if o["ticker"] not in YFINANCE_TICKER_BLACKLIST]
+    blocked = [o for o in orders if o["ticker"] in YFINANCE_TICKER_BLACKLIST]
+    return kept, blocked
 
 
 def _brazil_today() -> date:
@@ -89,6 +98,15 @@ def run_tuesday_job(
         logger.info("1. Carregando ordens pendentes do pregão anterior...")
         signal_date = previous_b3_trading_day(exec_date)
         pending = begin_order_negotiation(signal_date)
+        # Ordens de ticker na blacklist (ex.: RAIZ4.SA) são canceladas, sem execução.
+        pending, blacklisted_orders = split_blacklisted_orders(pending)
+        for order in blacklisted_orders:
+            cancel_order(order["id"], "ticker na blacklist de preços")
+            logger.warning("Ordem %s (%s) cancelada: ticker na blacklist", order["id"], order["ticker"])
+        if blacklisted_orders:
+            log_lines.append(
+                "Canceladas (blacklist): " + ", ".join(o["ticker"] for o in blacklisted_orders)
+            )
 
         if not pending:
             message = f"Sem ordens pendentes do lote {signal_date}; nenhuma negociação é necessária."

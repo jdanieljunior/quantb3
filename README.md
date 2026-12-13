@@ -44,6 +44,8 @@ simulador OHLCV está consolidado em
 [docs/MEMORIAIS_DESCRITIVOS.md](docs/MEMORIAIS_DESCRITIVOS.md). Consulte-o
 antes de alterar parâmetros, workflows ou rotinas de carga.
 
+Para dar continuidade ao desenvolvimento em outro assistente, consulte também o [Memorial de Handoff](docs/QUANTB3_Memorial_Handoff_IA.md).
+
 ---
 
 ## Pré-requisitos

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 from math import isfinite
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -16,6 +16,7 @@ from config.settings import (
     COST_PCT,
     SLIPPAGE_ENTRY,
     N_POSITIONS,
+    PORTFOLIO_WEIGHTING,
     STOP_PCT,
     TAKE_RR,
     SLIPPAGE_STOP,
@@ -50,20 +51,41 @@ def build_target_portfolio(
     prices: pd.Series,
     equity: float,
     n_positions: int = N_POSITIONS,
+    weighting: str = "equal",
+    volatility: Optional[pd.Series] = None,
 ) -> Dict[str, int]:
     """
-    Constrói a carteira-alvo com alocação igual.
+    Constrói a carteira-alvo.
+
+    ``weighting="equal"`` (padrão de produção): cada posição recebe equity / n_positions.
+    ``weighting="inv_vol"``: cada posição recebe equity * (1/vol) / soma(1/vol) entre
+    as ações escolhidas; ``volatility`` deve ter a volatilidade de todas elas.
 
     Args:
         top_tickers: Lista de tickers do ranking
         prices: Preços de fechamento da data do sinal
         equity: Valor total da carteira (caixa + posições)
         n_positions: Número de posições
+        weighting: "equal" ou "inv_vol"
+        volatility: Volatilidade (ex.: desvio dos retornos de 21 pregões) por ticker
 
     Returns:
         Dict ticker -> quantidade inteira
     """
-    target_value = equity / n_positions
+    if weighting not in ("equal", "inv_vol"):
+        raise ValueError(f"weighting inválido: {weighting!r}")
+    if weighting == "equal":
+        target_values = {t: equity / n_positions for t in top_tickers}
+    else:
+        if volatility is None:
+            raise ValueError("weighting='inv_vol' exige a série de volatilidade")
+        vols = pd.Series(volatility).reindex(list(top_tickers)).astype(float)
+        bad = vols.isna() | (vols <= 0) | ~np.isfinite(vols)
+        if bad.any():
+            raise ValueError(f"Volatilidade ausente ou inválida para inv_vol: {list(vols.index[bad])}")
+        inv = 1.0 / vols
+        target_values = (equity * inv / inv.sum()).to_dict()
+
     orders = {}
 
     for ticker in top_tickers:
@@ -71,7 +93,7 @@ def build_target_portfolio(
         if pd.isna(price) or not isfinite(price) or price <= 0:
             logger.warning(f"Preço inválido para {ticker}: {price}")
             continue
-        qty = int(target_value / price)
+        qty = int(target_values[ticker] / price)
         if qty > 0:
             orders[ticker] = qty
 
@@ -109,6 +131,8 @@ def prepare_weekly_orders(
     n_positions: int = N_POSITIONS,
     *,
     cash: float,
+    weighting: str = PORTFOLIO_WEIGHTING,
+    volatility: Optional[pd.Series] = None,
 ) -> Tuple[List[Dict], List[Dict]]:
     """Transforma a carteira teórica em um plano financiável ao preço de referência."""
     if not isfinite(cash) or not isfinite(equity) or equity < 0:
@@ -120,7 +144,10 @@ def prepare_weekly_orders(
         if pd.isna(price) or not isfinite(price) or price <= 0:
             raise ValueError(f"Sem preço de referência válido para posição aberta: {ticker}")
 
-    ideal = build_target_portfolio(top_tickers, prices, equity, n_positions)
+    ideal = build_target_portfolio(
+        top_tickers, prices, equity, n_positions,
+        weighting=weighting, volatility=volatility,
+    )
     target = dict(ideal)
     orders = []
 

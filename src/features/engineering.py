@@ -75,6 +75,24 @@ def build_features(
     return feat
 
 
+def liquidity_threshold_by_date(vol_ma21: pd.DataFrame, percentile: float) -> pd.Series:
+    """
+    Limiar de liquidez (percentil cross-sectional do volume médio 21d) por data.
+
+    Cada data usa apenas a linha de ``vol_ma21`` daquela própria data, que já é
+    uma média móvel causal. Assim o limiar não depende de datas futuras, ao
+    contrário de um P10 calculado sobre todo o histórico.
+
+    Args:
+        vol_ma21: DataFrame (datas x tickers) com o volume médio 21d.
+        percentile: Percentil de corte, por exemplo 0.10 para P10.
+
+    Returns:
+        Series indexada pelas datas. Datas sem nenhum volume válido ficam NaN.
+    """
+    return vol_ma21.quantile(percentile, axis=1)
+
+
 def build_panel(
     features: Dict[str, pd.DataFrame],
     fwd_ret: pd.DataFrame,

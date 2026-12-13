@@ -1,158 +1,130 @@
-# Memoriais Descritivos — QuantB3
+# QUANTB3 — Memorial Descritivo
 
-**Versão documental:** 1.5
-**Atualizado em:** 09/10/2026
-**Escopo:** operação simulada (paper trading), sem capital real.
+**Revisão documental:** 2.0  
+**Atualizado em:** 13/12/2026  
+**Escopo:** descrição do produto, modelo e operação simulada, com estado e limitações registrados na documentação e no código local disponíveis nesta data.  
+**Regra de leitura:** este memorial não certifica o estado de produção, o banco remoto ou qualquer resultado financeiro além das evidências citadas.
 
-Este documento consolida os memoriais operacional, do modelo, de engenharia e do simulador. Deve ser atualizado quando houver mudanças em modelo, coleta, workflows ou regras de execução.
+## 1. Finalidade e estado do sistema
 
-## 1. Memorial Descritivo Operacional
+O QuantB3 é um cockpit quantitativo para geração de sinais, simulação de ordens e acompanhamento de uma carteira do universo IBRX da B3. A aplicação destina-se a **paper trading**: não envia ordens a corretoras e não movimenta capital real.
 
-O QuantB3 acompanha o universo IBRX da B3 e gera uma carteira semanal simulada. A operação é coordenada por GitHub Actions, com persistência no Supabase e visualização no Streamlit Cloud.
+A arquitetura documentada usa Python, GitHub Actions, Supabase/PostgreSQL e Streamlit Cloud, com dados OHLCV do Yahoo Finance, ranking LightGBM e notificações por Telegram/e-mail. Há também uma camada experimental de eventos de mercado, desligada por padrão.
 
-| Etapa | Workflow | Agenda (UTC) | Resultado |
-|---|---|---:|---|
-| Preços e marcação diária | `daily_prices` | Seg–Sex, 22:30 | OHLCV, posições, caixa e patrimônio no fechamento B3 |
-| Geração de sinais | `GeracaoSinais` (`monday_signals.yml`) | Seg–Sex, 21:30 | Primeiro pregão B3 da semana: sinais, ordens pendentes e notificações |
-| Execução simulada | `NegociacaoOrdens` (`tuesday_execution.yml`) | Seg–Sex, 21:45 | Pregão seguinte ao lote de sinais: preenchimento simulado das ordens |
-| Reconciliação | `ReconciliacaoCarteira` (`wednesday_reconcile.yml`) | Seg–Sex, 22:00 | Pregão seguinte à negociação: equity e resumo operacional |
+O workspace contém mais de uma representação do projeto: documentos e fontes de referência na raiz, uma pasta `quantb3/` e um checkout versionado ``. Este memorial descreve o código de `` quando cita implementação concreta, e os documentos de auditoria como evidência diagnóstica. Não foi possível confirmar se esse snapshot corresponde ao deploy remoto atual. A raiz não é um checkout Git; não se atribui aqui um commit atual ao sistema em produção.
 
-Os workflows aceitam disparo manual. Antes da execução de uma ordem, uma nova execução de geração substitui atomicamente os sinais e as ordens `PENDING` da mesma data. Após existir ordem `FILLED`, a geração para aquela data é bloqueada, preservando o vínculo entre sinais e execução.
+## 2. Ciclo operacional pretendido
 
-### Orquestração por pregão B3
+O ciclo usa pregões da B3, não dias fixos da semana:
 
-O ciclo não depende mais do nome do dia da semana. O módulo `src/jobs/trading_calendar.py` identifica finais de semana, feriados nacionais e feriados recorrentes da B3. Em dia sem pregão, o workflow automático é encerrado com status `skipped`, sem atualizar sinais, ordens, posições ou patrimônio. A geração semanal envia um único aviso de adiamento ao Telegram; os demais jobs apenas registram o `skipped`, evitando notificações redundantes. Uma data manual sem pregão é recusada explicitamente.
-
-A **GeracaoSinais** roda somente no primeiro pregão da semana: normalmente segunda-feira; se segunda for feriado, terça-feira; e assim por diante. A **NegociacaoOrdens** consulta exclusivamente o lote de sinais do pregão B3 imediatamente anterior. A **ReconciliacaoCarteira** consulta exclusivamente as ordens `FILLED` do pregão imediatamente anterior. Sem lote predecessor, ambos os jobs terminam como `skipped` e não alteram a carteira.
-
-Cada workflow possui grupo de concorrência próprio, evitando duas execuções simultâneas da mesma etapa. A tabela `runs` registra os identificadores operacionais `signal_generation`, `order_negotiation` e `portfolio_reconciliation`, além dos status `success`, `error` ou `skipped`.
-
-### Marcação diária a mercado
-
-Após as etapas operacionais, o workflow `daily_prices` executa às 19:30 BRT e chama `src/jobs/daily_mark_to_market.py`. Ele reconstrói caixa e quantidades exclusivamente pelas ordens `FILLED` até a data de fechamento, valoriza cada posição pelo `close` do mesmo dia e substitui o snapshot em `positions`. Em seguida, grava em `equity` os campos `equity`, `cash`, `pos_value` e `n_positions`.
-
-Se uma posição não possuir preço de fechamento no dia, a marcação falha sem sobrescrever o snapshot anterior. Em feriado ou antes da disponibilidade do fechamento, o job fica `skipped`, preservando o último snapshot válido. Assim, as telas de carteira e performance, o bot do Telegram e o Power BI passam a usar uma curva diária consistente sem criar operações simuladas adicionais.
-
-### Notificações
-
-Os relatórios operacionais são enviados para Telegram e e-mail. O e-mail pode usar Brevo, Resend ou SMTP. As credenciais ficam exclusivamente nos GitHub Secrets e nunca devem ser incluídas no repositório.
-
-Além das notificações ativas dos jobs, o bot do Telegram oferece consultas sob demanda sobre a simulação. Essa interface é somente de leitura: não cria, altera ou executa ordens.
-
-### Recuperação da base de preços
-
-A coleta é feita por ticker, com timeout e tentativas individuais. Para cada ativo já existente, os últimos 100 dias são rebaixados, corrigindo lacunas recentes da fonte. Ativos sem histórico recebem carga desde 01/01/2022.
-
-Para evitar que a carga inicial exceda o tempo do GitHub Actions, o valor padrão é quatro novos tickers por execução. O campo manual `initial_tickers_per_run` pode ampliar esse número quando necessário. O workflow diário tem limite de 60 minutos.
-
-Ativos temporariamente indisponíveis no Yahoo Finance permanecem em uma blacklist configurável e são ignorados até nova validação.
-
-## 2. Memorial do Modelo LightGBM
-
-O modelo é um `LightGBMRegressor` que estima o retorno futuro de 10 pregões para ranquear os ativos elegíveis.
-
-| Item | Configuração |
+| Etapa | Comportamento pretendido |
 |---|---|
-| Target | retorno forward de 10 pregões (`fwd_10`) |
-| Treino mínimo | 378 dias |
-| Carteira alvo | até 8 posições com pesos iguais |
-| Liquidez | volume médio de 21 dias acima do percentil 10 |
-| Sticky turnover | mantém ativos do top N+4 para reduzir giro |
-| Stop loss | -5% |
-| Take profit | relação risco-retorno 1:2,5 |
+| Coleta e marcação diária | Atualizar preços e, quando houver fechamento, marcar posições e patrimônio |
+| Geração de sinais | No primeiro pregão B3 da semana, formar ranking e criar sinais e ordens pendentes |
+| Negociação simulada | No pregão seguinte ao lote de sinais, simular as ordens elegíveis |
+| Reconciliação | No pregão seguinte à negociação, reconstruir carteira e equity |
 
-São calculadas 18 features de momentum, volatilidade, volume, posição de preço, excesso contra o benchmark e indicadores técnicos.
+Os workflows também podem ser disparados manualmente. O calendário operacional e a recuperação de lotes são descritos em `docs/MEMORIAIS_DESCRITIVOS.md` e `README.md`. O comportamento agendado efetivamente executado deve ser confirmado nos logs atuais antes de assumir que o ciclo está saudável.
 
-O painel de treino contém somente datas com `fwd_10` disponível. Para a data mais recente, as features são calculadas separadamente, sem exigir um retorno que ainda não existe. Essa separação permite produzir ranking no pregão atual sem vazamento de dados futuros.
+## 3. Modelo e parâmetros de referência
 
-## 3. Memorial de Engenharia de Software
+O modelo documentado é `LightGBM_Fwd10_Sticky_LiqP10_Realistic` v2.1. A configuração em `config/settings.py` contém:
+
+| Parâmetro | Referência configurada |
+|---|---:|
+| Capital inicial | R$ 2.000 |
+| Posições-alvo | 8 |
+| Target | Retorno futuro de 10 pregões (`fwd_10`) |
+| Treino mínimo | 378 dias de calendário, além do mínimo interno de linhas |
+| Liquidez | Volume médio de 21 pregões, corte P10 |
+| Sticky buffer | 4 nomes além do Top 8 |
+| Stop / take | −5% / relação risco-retorno 1:2,5 |
+| Slippage de entrada / stop / take | 0,05% / 0,10% / 0,05% |
+| Emolumentos | 0,03% por ordem, conforme configuração/documentação |
+| Features base | 18 features técnicas e relativas ao benchmark |
+| Eventos de mercado | Desativados por padrão (`ENABLE_MARKET_EVENT_FEATURES=false`) |
+
+O ranking é treinado em walk-forward para a data do sinal. O código calcula as features da data atual separadamente porque o painel de treino depende de targets futuros já maturados. A documentação registra filtros de universo e benchmarks como BOVA11, SMAL11 e Ibovespa. Composição histórica point-in-time do IBRX não está disponível no material da auditoria, portanto há risco de viés de sobrevivência nas avaliações retrospectivas.
+
+## 4. Arquitetura e dados
 
 ```text
-GitHub Actions → jobs Python → Supabase/PostgreSQL → Streamlit Cloud
-                    ├─ yfinance (OHLCV)
-                    ├─ LightGBM (ranking)
-                    ├─ SMTP/API (e-mail)
-                    └─ Telegram Bot API (notificações)
+GitHub Actions → jobs Python → Supabase/PostgreSQL → Dashboard Streamlit
+                    ├─ Yahoo Finance (OHLCV)
+                    ├─ LightGBM (sinais e ranking)
+                    ├─ Telegram / e-mail (notificações)
+                    └─ simulador e razão de ordens
 
-Telegram → Supabase Edge Function `telegram-bot` → Supabase/PostgreSQL
-                                                    └─ respostas e gráfico SVG
+Telegram → Supabase Edge Function → leitura de dados e respostas
 ```
 
-As principais tabelas são `prices`, `signals`, `orders`, `positions`, `equity`, `notifications` e `runs`. A tabela `prices` usa upsert por `(date, ticker)`; por isso, a rebaixada de 100 dias corrige dados sem criar duplicidade.
+As tabelas operacionais documentadas incluem `prices`, `signals`, `orders`, `positions`, `equity`, `notifications` e `runs`, além de eventos de mercado e staging. O razão de ordens `FILLED` é a fonte declarada de verdade para reconstruir caixa e posições; `positions` e `equity` são snapshots derivados. A identidade esperada é `equity = cash + pos_value`.
 
-### Integridade de carteira e reconciliação
+A coleta faz upsert por data e ticker e tenta corrigir uma janela recente de preços. Há timeout/retry por ticker e limite de novos tickers por execução. Não há versionamento histórico das revisões de preço ajustado do Yahoo Finance.
 
-O livro de ordens com status `FILLED` é a fonte de verdade para caixa e posições. O módulo `src/execution/ledger.py` percorre as ordens em ordem de execução e:
+## 5. Persistência, segurança e integrações
 
-1. debita compra pelo valor financeiro mais custos;
-2. credita venda, stop ou take pelo valor líquido de custos;
-3. recompõe quantidade, preço médio, stop e take de cada posição;
-4. interrompe a reconciliação se identificar preço inválido, venda sem posição suficiente ou caixa negativo.
+- `DATABASE_URL`, credenciais do Telegram e e-mail devem existir somente em secrets/variáveis de ambiente.
+- O dashboard usa autenticação por hash de senha conforme a configuração documentada.
+- O bot Telegram é somente leitura e restringe acesso por segredo de webhook e chat permitido, segundo o memorial consolidado.
+- Power BI/Excel podem usar uma role PostgreSQL somente leitura, conforme documentação.
+- Nunca copiar segredos de `.env`, secrets do Streamlit, logs ou arquivos de configuração para memoriais ou prompts.
 
-Os snapshots em `positions` e `equity` são projeções do razão, não insumos para uma nova execução. A reconciliação e a marcação diária substituem integralmente as posições da data, eliminando ativos encerrados que poderiam permanecer em snapshots anteriores. O patrimônio obedece sempre à identidade `equity = cash + pos_value`.
+## 6. Interface e relatórios
 
-Na tela de carteira, **P&L Não Realizado** mede apenas a variação de mercado das posições abertas. O retorno total da página de performance inclui também os custos operacionais e é calculado contra o capital inicial da simulação. CAGR não é exibido para séries inferiores a 30 dias.
+O dashboard Streamlit apresenta sinais, carteira, patrimônio, performance e histórico por ativo. As notificações operacionais são enviadas por e-mail e Telegram. O bot suporta consultas como sinais, posições, carteira, performance, gráfico e ajuda. Estas funções constam da documentação do snapshot; disponibilidade atual deve ser verificada no deploy.
 
-Cada job registra execução na tabela `runs` e produz logs no GitHub Actions. O timeout por ticker limita bloqueios individuais do yfinance; o coletor continua com os demais ativos quando uma consulta falha.
+## 7. Evidências e limitações conhecidas
 
-Segredos são mantidos em GitHub Secrets e Streamlit Secrets. Integrações externas de análise, como Power BI e Excel, usam uma role PostgreSQL dedicada, com `LOGIN`, `CONNECT`, `USAGE` no schema `public` e somente `SELECT` nas tabelas atuais e futuras. Essa role não recebe permissões de inserção, alteração, exclusão, DDL ou privilégios administrativos. Para redes IPv4, a conexão deve usar o **Session Pooler** do Supabase na porta 5432, com TLS.
+O relatório `resultados/auditoria_quantb3/20261122_221653/relatorio.md` contém diagnósticos reproduzidos no código arquivado e análise de paper trading parcial. Esses dados não constituem avaliação integral desde o início, nem certificação de performance do sistema remoto.
 
-### Bot consultivo do Telegram
+### Achados de implementação reproduzidos
 
-O bot é hospedado como a Edge Function `supabase/functions/telegram-bot/index.ts`. O Telegram entrega mensagens por webhook para a função; ela consulta as tabelas `signals`, `orders`, `positions` e `equity` e responde ao mesmo chat. Os comandos disponíveis são:
+1. **Diferença de posição pode gerar ordem errada:** em `src/model/ranking.py`, uma redução pode aparecer simultaneamente como compra e venda, com precedência da compra na construção do sinal. A reprodução 10→8 gerou BUY 8 e terminou com 18 ações em vez de vender 2.
+2. **Saída pode não ser emitida:** a geração percorre tickers presentes no ranking de scores. Uma posição sem score pode ficar sem ordem de venda.
+3. **Stop/take não demonstrado no ciclo dos jobs:** existe função de verificação no simulador, mas a auditoria não encontrou chamada a ela nos jobs analisados. A presença de níveis nos registros não comprova execução das proteções.
+4. **Execução de stop em gap pode ser impossível:** a função isolada testada preencheu ao nível do stop mesmo quando esse preço ficou acima de toda a barra observada.
+5. **Backtest retrospectivo tinha labels futuros no treino:** para 164 sinais reconstruídos, foram achados 771–774 exemplos com label ainda não maturado em cada treino. A auditoria distingue esse painel completo da geração live truncada por data, para a qual não demonstrou acesso futuro.
+6. **Filtro de liquidez global no backtest:** o limiar P10 foi calculado sobre o painel completo em vez de apenas informação disponível na data histórica.
+7. **Calendário com exceções ausentes:** a auditoria identificou 24 e 31/12/2026 como datas indevidamente tratadas como pregões pelo calendário então arquivado.
+8. **Reconciliação e marcação podem divergir:** o job de reconciliação pode recorrer ao pregão anterior e ao custo médio para preço ausente; a marcação diária falha quando falta fechamento.
 
-| Comando | Resposta |
-|---|---|
-| `/sinais` | Sinais da data mais recente |
-| `/posicoes` | Posições reconciliadas mais recentes |
-| `/carteira` | Patrimônio, caixa, valor em posições e quantidade de ativos |
-| `/performance` | Retorno acumulado e máximo drawdown da curva de equity |
-| `/grafico` | Curva de patrimônio em arquivo SVG |
-| `/ajuda` ou `/start` | Lista de comandos |
+Estes achados são do código inspecionado na auditoria/snapshot. Não se afirma que correções posteriores estejam ausentes do deploy; a revisão do estado remoto é uma pendência explícita.
 
-O endpoint não usa JWT porque o Telegram não o fornece. Em compensação, exige simultaneamente um segredo aleatório no parâmetro do webhook (`TELEGRAM_WEBHOOK_SECRET`) e igualdade exata entre o chat que enviou a mensagem e `TELEGRAM_ALLOWED_CHAT_ID`. O token do bot fica apenas em `TELEGRAM_BOT_TOKEN`, nos Edge Function Secrets do Supabase. Esses três valores não pertencem ao GitHub, ao Streamlit nem ao repositório.
+### Resultado observado parcial
 
-### Histórico por ativo no dashboard
+A auditoria reuniu 45 snapshots entre 08/09 e 13/11/2026: R$ 2.209,05 no primeiro snapshot e R$ 1.941,83 no último (variação de −12,10% entre os pontos disponíveis), com drawdown observado de −34,27% do pico ao fundo. Faltam razão completo, primeira marcação, fluxos externos, preços e scores publicados para reconciliar performance desde o início. Não calcular Sharpe/CAGR desse recorte é apropriado devido à incompletude e às lacunas de pregão.
 
-A página **Histórico por Ativo** restringe o seletor aos tickers que já possuem ordem `FILLED` ou que constam na carteira atual. Para o ativo escolhido, ela mostra o fechamento diário da tabela `prices` e sobrepõe as negociações executadas na data exata: compra com bolinha amarela, venda lucrativa com triângulo verde ascendente e venda com prejuízo com triângulo vermelho descendente.
+No backtest diagnóstico da auditoria, a variante LightGBM com labels maduros e liquidez disponível retornou +27,29% na janela ativa, versus +70,24% para BOVA11 sem custos; o IC reconstruído médio foi −0,00105. A comparação ainda contém limitações documentadas (universo, preços ajustados, execução intradiária e seleção de regras). Esses números são diagnósticos retrospectivos, não expectativa de retorno nem motivo para promover nova estratégia.
 
-O cursor de cada venda apresenta quantidade, preço, custo, resultado financeiro e percentual realizado. O percentual é calculado contra o preço médio da posição imediatamente antes daquela venda, incluindo os custos registrados no razão.
+### Limitações de evidência
 
-A aplicação é destinada exclusivamente a simulação.
+- Não há exportação integral de `orders`, `signals`, `equity`, `positions` e `prices` desde o início.
+- Logs antigos de sinais/execução têm indisponibilidade; workflow bem-sucedido não prova persistência completa.
+- Não se confirmaram fluxos externos nem sua ausência.
+- Não há universo IBRX histórico com deslistadas, nem snapshots imutáveis da informação disponível em cada data.
+- Scores usados na operação não foram preservados em toda a janela; scores retrospectivos são reconstruídos.
+- Não foi auditada telemetria do dashboard nem o estado atual de serviços externos.
+- Não foi demonstrada vantagem fora da amostra independente.
 
-### IBRX Model Watch e eventos de mercado
+## 8. Prioridades de continuidade
 
-O IBRX Model Watch é uma camada de dados estruturados para enriquecer o modelo, e não um gerador de ordens. A tabela `market_events` registra ticker opcional, tipo e classe do evento, datas de divulgação e efetivação, período de vigência, fonte, referência, status e confirmação. As migrações são `sql/012_market_events.sql` e `sql/013_market_event_staging_point_in_time.sql`.
+1. Obter os exports remotos e fechar a reconciliação do razão antes de interpretar o resultado da operação.
+2. Corrigir a geração de ordens para cobrir a união de posições atuais e alvos, tratar reduções como SELL e emitir saída para ativos sem score.
+3. Integrar stop/take ao ciclo operacional com regra causal de gap, idempotência e consistência com o razão.
+4. Aplicar maturação explícita de labels e liquidez em toda avaliação histórica; provar que dados posteriores não alteram sinais passados.
+5. Corrigir o calendário conforme o calendário oficial B3 e harmonizar política para preço ausente na reconciliação/marcação.
+6. Só depois congelar uma versão e iniciar validação prospectiva com critérios definidos antes de observar resultados.
 
-| Classe | Tipos inicialmente suportados | Feature | Regra temporal |
-|---|---|---|---|
-| Pontual | `CORPORATE_ACTION`, `IBRX_COMPOSITION`, `B3_REGULATORY` | flags de 5, 5 e 10 dias | inicia na maior data entre divulgação e vigência; nunca antes da divulgação |
-| Regime | `HIGH_VOLATILITY_REGIME`, `RISK_OFF_REGIME` | flags de regime | ativa até `valid_to`, ou até o último dado disponível se não houver término |
+Não mudar modelo, risco ou produção antes de separar e validar cada mudança no replay e no fluxo simulado.
 
-O CSV bruto do Watch é importado em `market_event_staging`, preservando `event_id`, fontes, evidências, notas e o payload original. A área de staging jamais é lida pelo modelo. O importador `scripts/import_market_event_staging.py` exige UTF-8 com BOM e converte booleanos textuais somente por comparação explícita; portanto, a string `"false"` não se torna verdadeira acidentalmente.
+## 9. Fontes internas
 
-O dashboard **Eventos** aceita apenas a ingestão estruturada e sempre grava como `PENDING_VALIDATION`. Para um registro tornar-se `CONFIRMED`, sua fonte deve ser revisada em fonte confiável (por exemplo, B3, CVM ou RI da companhia), com responsável e nota de confirmação. Além disso, a promoção exige `available_from` e, para regimes, `feature_to` explícito. Registros pendentes, rejeitados ou sem essa disponibilidade causal são ignorados pela engenharia de features.
+- `docs/MEMORIAIS_DESCRITIVOS.md` — consolidação operacional, modelo, software, simulador e eventos.
+- `README.md` — setup e operação documentada.
+- `config/settings.py` — parâmetros configurados.
+- `src/model/ranking.py`, `train_predict.py`, `src/jobs/` — implementação arquivada.
+- `resultados/auditoria_quantb3/20261122_221653/relatorio.md` e `lacunas.md` — achados, métricas parciais e dados pendentes.
+- Versões anteriores dos memoriais podem existir fora deste repositório e conter premissas desatualizadas.
 
-As features do Watch permanecem desligadas por padrão (`ENABLE_MARKET_EVENT_FEATURES=false`). Isto mantém as 18 features e todos os parâmetros da estratégia v2.1 inalterados. A habilitação requer uma base histórica confirmada e o relatório `compare_base_vs_events_oos`, que executa os dois modelos em walk-forward e o mesmo motor de backtest no período temporal fora da amostra. Sem eventos históricos confirmados, não há evidência para promover o enriquecimento à produção.
-
-## 4. Memorial do Simulador OHLCV
-
-As ordens criadas na geração de sinais são simuladas no pregão B3 seguinte. A execução usa a série OHLCV e aplica custos operacionais definidos em `config/settings.py`:
-
-| Parâmetro | Valor |
-|---|---:|
-| Slippage de entrada | 0,05% |
-| Slippage de stop | 0,10% |
-| Slippage de take | 0,05% |
-| Emolumentos | 0,03% |
-
-O simulador não envia ordens a corretoras e não movimenta recursos. Os resultados são gravados no Supabase para acompanhamento no cockpit e nas rotinas de reconciliação.
-
-## 5. Checklist para Executar Sinais
-
-1. Confirme que `daily_prices` terminou com sucesso.
-2. Confirme a cobertura histórica e a ausência de lacunas recentes.
-3. Verifique se já existem ordens `FILLED` para a mesma data de sinal; nesse caso, não reexecute `GeracaoSinais`.
-4. Confirme que Telegram e e-mail estão configurados.
-5. Em execução manual, informe sempre uma data de pregão B3. Feriados são recusados para não criar um ciclo inconsistente.
-6. Após `NegociacaoOrdens`, aguarde ou execute `ReconciliacaoCarteira` somente no pregão B3 seguinte e confirme a igualdade entre patrimônio, caixa e posições.
+**Fim do Memorial Descritivo — revisão documental 2.0**

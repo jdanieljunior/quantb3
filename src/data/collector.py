@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import List, Optional
 
@@ -23,6 +24,7 @@ from config.settings import (
     YFINANCE_TIMEOUT,
     YFINANCE_INITIAL_TICKERS_PER_RUN,
 )
+from src.data.quality import find_discontinuities
 from src.db.repositories import get_latest_price_dates, upsert_prices
 from src.jobs.trading_calendar import is_b3_trading_day
 
@@ -54,6 +56,34 @@ IBRX_TICKERS = [
 # Ela é maior que a maior janela de feature (63 pregões).
 REPAIR_LOOKBACK_DAYS = 100
 INITIAL_HISTORY_START = date(2022, 1, 1)
+
+
+@dataclass
+class PriceUpdateReport:
+    """Resultado de uma coleta: o que foi gravado, o que ficou sem fechamento
+    e o que foi colocado em quarentena por quebra de série."""
+
+    reference_date: Optional[date] = None
+    rows: int = 0
+    missing_close: List[str] = field(default_factory=list)
+    quarantined: List[str] = field(default_factory=list)
+    quarantine_details: List[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing_close and not self.quarantined
+
+
+def find_stale_tickers(
+    as_of_date: date,
+    tickers: Optional[List[str]] = None,
+) -> List[str]:
+    """Tickers do universo ativo sem fechamento gravado em ``as_of_date``."""
+    if tickers is None:
+        tickers = IBRX_TICKERS
+    active = [t for t in tickers if t not in YFINANCE_TICKER_BLACKLIST]
+    latest = get_latest_price_dates(active)
+    return sorted(t for t in active if latest.get(t) is None or latest[t] < as_of_date)
 
 
 def _download_with_retry(
@@ -144,8 +174,25 @@ def update_prices(
     max_new_tickers: Optional[int] = None,
     as_of_date: Optional[date] = None,
 ) -> int:
+    """Wrapper de compatibilidade: devolve apenas o número de registros."""
+    return collect_prices(
+        tickers=tickers,
+        start_date=start_date,
+        force_full=force_full,
+        max_new_tickers=max_new_tickers,
+        as_of_date=as_of_date,
+    ).rows
+
+
+def collect_prices(
+    tickers: Optional[List[str]] = None,
+    start_date: Optional[date] = None,
+    force_full: bool = False,
+    max_new_tickers: Optional[int] = None,
+    as_of_date: Optional[date] = None,
+) -> PriceUpdateReport:
     """
-    Atualiza preços no banco de dados.
+    Atualiza preços no banco de dados e devolve um relatório da coleta.
 
     Args:
         tickers: Lista de tickers (default: IBRX_TICKERS completo)
@@ -172,7 +219,7 @@ def update_prices(
 
     if not tickers:
         logger.warning("Nenhum ticker disponível para atualização após aplicar a blacklist")
-        return 0
+        return PriceUpdateReport(reference_date=as_of_date)
 
     # ``end`` no yfinance é exclusivo. A data operacional é recebida pelos
     # jobs para não deixar um runner UTC avançar artificialmente o pregão B3.
@@ -204,6 +251,7 @@ def update_prices(
             len(missing_tickers) - max_new_tickers,
         )
     total_rows = 0
+    report = PriceUpdateReport(reference_date=reference_date)
 
     for index, ticker in enumerate(selected_tickers, start=1):
         logger.info("  Ativo %s/%s: %s", index, len(selected_tickers), ticker)
@@ -265,10 +313,21 @@ def update_prices(
 
         if df.empty:
             logger.warning("  %s: sem dados", ticker)
+            report.missing_close.append(ticker)
             continue
 
         # Remove linhas com Close nulo
         df = df.dropna(subset=["c"])
+
+        # Quebra de série (ex.: emenda entre códigos) não pode ser gravada:
+        # o ticker fica em quarentena até revisão manual.
+        discontinuities = find_discontinuities(df)
+        if discontinuities:
+            for item in discontinuities:
+                logger.error("  QUARENTENA %s", item.describe())
+            report.quarantined.append(ticker)
+            report.quarantine_details.extend(item.describe() for item in discontinuities)
+            continue
 
         rows = upsert_prices(df)
         total_rows += rows
@@ -276,8 +335,12 @@ def update_prices(
 
         time.sleep(0.25)  # Rate limiting
 
-    logger.info(f"Total: {total_rows} registros atualizados")
-    return total_rows
+    report.rows = total_rows
+    logger.info(
+        "Total: %s registros; sem fechamento=%s; quarentena=%s",
+        total_rows, report.missing_close, report.quarantined,
+    )
+    return report
 
 
 def load_prices_from_csv(csv_path: str) -> pd.DataFrame:

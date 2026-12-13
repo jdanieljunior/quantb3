@@ -12,7 +12,7 @@ import os
 import sys
 from datetime import date, datetime
 
-from src.data.collector import update_prices
+from src.data.collector import collect_prices
 from src.db.repositories import finish_run, get_latest_price_date, get_prices, start_run
 from src.jobs.daily_mark_to_market import mark_portfolio_to_market
 from src.jobs.signal_schedule import BRAZIL_TZ, scheduled_prices_date
@@ -50,9 +50,16 @@ def run_daily_prices_job(
         log_lines.append(f"Última data no banco: {latest}")
         logger.info(f"Última data no banco: {latest}")
 
-        n_rows = update_prices(as_of_date=operational_date)
+        report = collect_prices(as_of_date=operational_date)
+        n_rows = report.rows
         log_lines.append(f"Registros atualizados: {n_rows}")
         logger.info(f"Registros atualizados: {n_rows}")
+        if report.missing_close:
+            log_lines.append(f"Sem fechamento na coleta: {', '.join(report.missing_close)}")
+        if report.quarantined:
+            log_lines.append(f"Quarentena (quebra de série): {', '.join(report.quarantined)}")
+            log_lines.extend(report.quarantine_details)
+            logger.error("Quarentena de preços: %s", report.quarantined)
 
         latest_after_update = get_latest_price_date()
         current_prices = get_prices(start_date=operational_date, end_date=operational_date)

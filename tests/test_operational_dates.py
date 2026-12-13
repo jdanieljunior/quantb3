@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 import unittest
 from unittest.mock import patch
 
+from src.data.collector import PriceUpdateReport
 from src.jobs.signal_schedule import (
     BRAZIL_TZ, scheduled_prices_date, scheduled_reconcile_date,
 )
@@ -88,7 +89,7 @@ class OperationalDatesTest(unittest.TestCase):
             patch.object(daily_prices, "finish_run"),
             patch.object(daily_prices, "get_latest_price_date", return_value=date(2026, 11, 19)),
             patch.object(daily_prices, "get_prices", return_value=pd.DataFrame([{"c": 10}])) as prices,
-            patch.object(daily_prices, "update_prices", return_value=1) as collect,
+            patch.object(daily_prices, "collect_prices", return_value=PriceUpdateReport(rows=1)) as collect,
             patch.object(daily_prices, "mark_portfolio_to_market", return_value=snapshot) as mark,
         ):
             self.assertEqual(daily_prices.run_daily_prices_job(started_at=now)["status"], "success")
@@ -103,7 +104,7 @@ class OperationalDatesTest(unittest.TestCase):
         with (
             patch.object(daily_prices, "start_run", return_value=1),
             patch.object(daily_prices, "finish_run"),
-            patch.object(daily_prices, "update_prices") as collect,
+            patch.object(daily_prices, "collect_prices", return_value=PriceUpdateReport()) as collect,
             patch.object(daily_prices, "mark_portfolio_to_market") as mark,
         ):
             result = daily_prices.run_daily_prices_job(started_at=now)

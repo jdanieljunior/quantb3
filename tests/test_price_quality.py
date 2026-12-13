@@ -1,0 +1,100 @@
+"""Qualidade de preços: quebra de série, quarentena e congelamento do lote."""
+
+import unittest
+from datetime import date
+from unittest.mock import patch
+
+import pandas as pd
+
+from src.data import collector
+from src.data.quality import find_discontinuities
+
+DAY = date(2026, 12, 11)
+
+
+def closes(ticker, values, start=date(2026, 12, 1)):
+    rows = []
+    for offset, value in enumerate(values):
+        rows.append({"date": date.fromordinal(start.toordinal() + offset),
+                     "ticker": ticker, "c": float(value)})
+    return pd.DataFrame(rows)
+
+
+def raw_frame(days, close):
+    return pd.DataFrame(
+        {"Open": close, "High": close, "Low": close, "Close": close, "Volume": 1000},
+        index=pd.to_datetime(days),
+    )
+
+
+class DiscontinuityTest(unittest.TestCase):
+    def test_normal_moves_are_not_flagged(self):
+        df = closes("PETR4.SA", [30.0, 31.0, 28.5, 29.0])
+        self.assertEqual(find_discontinuities(df), [])
+
+    def test_unadjusted_reverse_split_is_flagged_with_factor(self):
+        # Padrão do RAIZ4: 0,25 -> 17,5 (fator 70) numa série que deveria ser contínua.
+        df = closes("RAIZ4.SA", [0.25, 0.25, 17.5, 17.6])
+        found = find_discontinuities(df)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].ticker, "RAIZ4.SA")
+        self.assertEqual(found[0].split_factor, 70.0)
+
+    def test_jump_without_integer_factor_is_still_flagged(self):
+        df = closes("NATU3.SA", [36.86, 10.19])
+        found = find_discontinuities(df)
+        self.assertEqual(len(found), 1)
+        self.assertIsNone(found[0].split_factor)
+
+    def test_non_positive_closes_are_ignored(self):
+        df = closes("XYZ3.SA", [10.0, 0.0, 10.1])
+        self.assertEqual(find_discontinuities(df), [])
+
+
+class CollectorQuarantineTest(unittest.TestCase):
+    def test_quarantined_ticker_is_not_written_and_is_reported(self):
+        bad = raw_frame(["2026-12-10", "2026-12-11"], [0.25, 17.5])
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={"RAIZ4.SA": date(2026, 12, 9)}),
+            patch.object(collector, "_download_with_retry", return_value=bad),
+            patch.object(collector, "upsert_prices", return_value=2) as upsert,
+            patch.object(collector.time, "sleep"),
+        ):
+            report = collector.collect_prices(tickers=["RAIZ4.SA"], as_of_date=DAY)
+        upsert.assert_not_called()
+        self.assertEqual(report.quarantined, ["RAIZ4.SA"])
+        self.assertFalse(report.ok)
+        self.assertTrue(report.quarantine_details)
+
+    def test_missing_close_is_reported_not_silent(self):
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={"PETR4.SA": date(2026, 12, 9)}),
+            patch.object(collector, "_download_with_retry", return_value=None),
+            patch.object(collector, "upsert_prices", return_value=0),
+            patch.object(collector.time, "sleep"),
+        ):
+            report = collector.collect_prices(tickers=["PETR4.SA"], as_of_date=DAY)
+        self.assertEqual(report.missing_close, ["PETR4.SA"])
+        self.assertFalse(report.ok)
+
+    def test_update_prices_keeps_integer_contract(self):
+        good = raw_frame(["2026-12-11"], [31.0])
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={"PETR4.SA": date(2026, 12, 10)}),
+            patch.object(collector, "_download_with_retry", return_value=good),
+            patch.object(collector, "upsert_prices", side_effect=lambda frame: len(frame)),
+            patch.object(collector.time, "sleep"),
+        ):
+            self.assertIsInstance(collector.update_prices(tickers=["PETR4.SA"], as_of_date=DAY), int)
+
+
+class StaleTickerGateTest(unittest.TestCase):
+    def test_stale_and_blacklisted_tickers(self):
+        latest = {"PETR4.SA": DAY, "VALE3.SA": date(2026, 12, 10)}
+        universe = ["PETR4.SA", "VALE3.SA", "AZUL4.SA"]  # AZUL4 está na blacklist
+        with patch.object(collector, "get_latest_price_dates", side_effect=lambda ts: {t: latest[t] for t in ts if t in latest}):
+            self.assertEqual(collector.find_stale_tickers(DAY, universe), ["VALE3.SA"])
+
+
+if __name__ == "__main__":
+    unittest.main()

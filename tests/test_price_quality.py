@@ -52,6 +52,20 @@ class DiscontinuityTest(unittest.TestCase):
 
 
 class CollectorQuarantineTest(unittest.TestCase):
+    def test_old_jump_already_stored_does_not_quarantine_daily_update(self):
+        # Salto de 26/10 já no banco; a coleta de 11/12 deve continuar gravando.
+        window = raw_frame(["2026-10-26", "2026-10-27", "2026-12-10", "2026-12-11"],
+                           [19.6, 19.7, 19.8, 19.9])
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={"ASAI3.SA": date(2026, 12, 10)}),
+            patch.object(collector, "_download_with_retry", return_value=window),
+            patch.object(collector, "upsert_prices", side_effect=lambda frame: len(frame)) as upsert,
+            patch.object(collector.time, "sleep"),
+        ):
+            report = collector.collect_prices(tickers=["ASAI3.SA"], as_of_date=DAY)
+        self.assertEqual(report.quarantined, [])
+        upsert.assert_called_once()
+
     def test_quarantined_ticker_is_not_written_and_is_reported(self):
         bad = raw_frame(["2026-12-10", "2026-12-11"], [0.25, 17.5])
         with (

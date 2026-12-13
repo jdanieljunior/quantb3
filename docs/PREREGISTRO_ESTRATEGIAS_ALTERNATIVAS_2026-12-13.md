@@ -65,5 +65,5 @@ Informativos, sem efeito no veredito: holdout sem a janela de estresse, janela d
 ## Limitações conhecidas
 
 - Dados Yahoo ajustados diferem um pouco do CSV original (mediana de 0,4% no fechamento). Os números não são diretamente comparáveis com o PR #11.
-- Oito dos 12 casos com queda acima de 40% em 26/10 seguem mantidos, não verificados um a um. Eles afetam principalmente a janela de estresse.
+- Os 12 casos com queda acima de 40% em 26/10 seguem mantidos, não verificados um a um. Eles afetam principalmente a janela de estresse.
 - Sem fundamentos (balanço, ROE, dívida): "qualidade" não foi testada, porque o projeto não tem essa base point-in-time.

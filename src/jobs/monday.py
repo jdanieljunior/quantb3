@@ -13,7 +13,7 @@ from math import isfinite
 import pandas as pd
 
 from config.settings import ENABLE_MARKET_EVENT_FEATURES, N_POSITIONS
-from src.data.collector import find_stale_tickers, update_prices
+from src.data.collector import exclude_blacklisted, find_stale_tickers, update_prices
 from src.db.repositories import (
     finish_run,
     get_prices,
@@ -195,6 +195,8 @@ def run_monday_job(
         # 2. Carregar dados do banco
         logger.info("2. Carregando dados...")
         prices_df = get_prices(end_date=signal_date)
+        # Tickers na blacklist (ex.: RAIZ4.SA) não entram no ranking.
+        prices_df = exclude_blacklisted(prices_df)
 
         if prices_df.empty:
             log_lines.append(f"Sem preços disponíveis até {signal_date}. Nova tentativa necessária.")

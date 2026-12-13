@@ -149,6 +149,16 @@ class TemporaryBlacklistTest(unittest.TestCase):
             self.assertNotIn("RAIZ4.SA", collector.find_stale_tickers(DAY, ["RAIZ4.SA"]))
 
 
+class RankingExclusionTest(unittest.TestCase):
+    def test_blacklisted_ticker_is_removed_from_ranking_input(self):
+        df = pd.DataFrame([
+            {"date": DAY, "ticker": "PETR4.SA", "c": 30.0},
+            {"date": DAY, "ticker": "RAIZ4.SA", "c": 10.8},
+        ])
+        out = collector.exclude_blacklisted(df)
+        self.assertEqual(list(out["ticker"]), ["PETR4.SA"])
+
+
 class StaleTickerGateTest(unittest.TestCase):
     def test_stale_and_blacklisted_tickers(self):
         latest = {"PETR4.SA": DAY, "VALE3.SA": date(2026, 12, 10)}

@@ -51,6 +51,43 @@ class DiscontinuityTest(unittest.TestCase):
         self.assertEqual(find_discontinuities(df), [])
 
 
+class MarketWideMoveTest(unittest.TestCase):
+    def test_simultaneous_crash_across_tickers_is_not_quarantined(self):
+        day_before = ["2026-10-23", "2026-10-26"]
+        names = ["ASAI3.SA", "CSAN3.SA", "ECOR3.SA", "PETR4.SA"]
+        frames = {
+            "ASAI3.SA": raw_frame(day_before, [13.8, 7.87]),
+            "CSAN3.SA": raw_frame(day_before, [5.2, 2.77]),
+            "ECOR3.SA": raw_frame(day_before, [13.15, 5.19]),
+            "PETR4.SA": raw_frame(day_before, [58.7, 53.9]),
+        }
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={t: date(2026, 10, 23) for t in names}),
+            patch.object(collector, "_download_with_retry", side_effect=lambda t, *a, **k: frames[t]),
+            patch.object(collector, "upsert_prices", side_effect=lambda frame: len(frame)) as upsert,
+            patch.object(collector.time, "sleep"),
+        ):
+            report = collector.collect_prices(tickers=names, as_of_date=date(2026, 10, 26))
+        self.assertEqual(report.quarantined, [])
+        self.assertEqual(upsert.call_count, 4)
+
+    def test_isolated_split_like_jump_is_still_quarantined(self):
+        frames = {
+            "TEST4.SA": raw_frame(["2026-10-30", "2026-11-03"], [0.3, 10.8]),
+            "PETR4.SA": raw_frame(["2026-10-30", "2026-11-03"], [30.0, 30.5]),
+            "VALE3.SA": raw_frame(["2026-10-30", "2026-11-03"], [60.0, 60.5]),
+        }
+        names = list(frames)
+        with (
+            patch.object(collector, "get_latest_price_dates", return_value={t: date(2026, 10, 30) for t in names}),
+            patch.object(collector, "_download_with_retry", side_effect=lambda t, *a, **k: frames[t]),
+            patch.object(collector, "upsert_prices", side_effect=lambda frame: len(frame)),
+            patch.object(collector.time, "sleep"),
+        ):
+            report = collector.collect_prices(tickers=names, as_of_date=date(2026, 11, 3))
+        self.assertEqual(report.quarantined, ["TEST4.SA"])
+
+
 class CollectorQuarantineTest(unittest.TestCase):
     def test_old_jump_already_stored_does_not_quarantine_daily_update(self):
         # Salto de 26/10 já no banco; a coleta de 11/12 deve continuar gravando.

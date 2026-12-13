@@ -74,6 +74,19 @@ class PriceUpdateReport:
         return not self.missing_close and not self.quarantined
 
 
+MARKET_WIDE_MIN_TICKERS = 3
+
+
+def _market_wide_dates(pending) -> set:
+    """Datas em que ao menos ``MARKET_WIDE_MIN_TICKERS`` ativos tiveram salto."""
+    counts: dict = {}
+    for _ticker, df, _last in pending:
+        seen = {item.date for item in find_discontinuities(df)}
+        for day in seen:
+            counts[day] = counts.get(day, 0) + 1
+    return {day for day, n in counts.items() if n >= MARKET_WIDE_MIN_TICKERS}
+
+
 def find_stale_tickers(
     as_of_date: date,
     tickers: Optional[List[str]] = None,
@@ -251,6 +264,7 @@ def collect_prices(
             len(missing_tickers) - max_new_tickers,
         )
     total_rows = 0
+    pending: list = []
     report = PriceUpdateReport(reference_date=reference_date)
 
     for index, ticker in enumerate(selected_tickers, start=1):
@@ -318,33 +332,36 @@ def collect_prices(
 
         # Remove linhas com Close nulo
         df = df.dropna(subset=["c"])
+        pending.append((ticker, df, latest_by_ticker.get(ticker)))
 
-        # Quebra de série (ex.: emenda entre códigos) não pode ser gravada:
-        # o ticker fica em quarentena até revisão manual.
-        # Só entra na quarentena um salto que toca dado novo (data posterior ao
-        # último fechamento já gravado). Saltos antigos já no banco não podem
-        # travar a coleta de todos os dias.
-        last_stored = latest_by_ticker.get(ticker)
-        all_jumps = find_discontinuities(df)
-        discontinuities = [
-            item for item in all_jumps
+        time.sleep(0.25)  # Rate limiting
+
+    # Dias com salto simultâneo em vários ativos são evento de mercado (ex.:
+    # circuit breaker), não erro de dado. Só saltos sem fator inteiro são
+    # isentos; desdobramento isolado continua em quarentena.
+    market_dates = _market_wide_dates(pending)
+    for ticker, df, last_stored in pending:
+        jumps = [
+            item for item in find_discontinuities(df)
             if last_stored is None or item.date > last_stored
         ]
-        for item in all_jumps:
-            if item not in discontinuities:
-                logger.warning("  Salto antigo já gravado (não bloqueia): %s", item.describe())
-        if discontinuities:
-            for item in discontinuities:
+        blocking = [
+            item for item in jumps
+            if not (item.split_factor is None and item.date in market_dates)
+        ]
+        if jumps and not blocking:
+            logger.warning("  %s: saltos em dia de mercado amplo, aceitos: %s",
+                           ticker, [str(d) for d in sorted(market_dates)][:3])
+        if blocking:
+            for item in blocking:
                 logger.error("  QUARENTENA %s", item.describe())
             report.quarantined.append(ticker)
-            report.quarantine_details.extend(item.describe() for item in discontinuities)
+            report.quarantine_details.extend(item.describe() for item in blocking)
             continue
 
         rows = upsert_prices(df)
         total_rows += rows
         logger.info("  %s: %s registros inseridos", ticker, rows)
-
-        time.sleep(0.25)  # Rate limiting
 
     report.rows = total_rows
     logger.info(

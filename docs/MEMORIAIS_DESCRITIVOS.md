@@ -11,7 +11,7 @@ O QuantB3 é um cockpit quantitativo para geração de sinais, simulação de or
 
 A arquitetura documentada usa Python, GitHub Actions, Supabase/PostgreSQL e Streamlit Cloud, com dados OHLCV do Yahoo Finance, ranking LightGBM e notificações por Telegram/e-mail. Há também uma camada experimental de eventos de mercado, desligada por padrão.
 
-O workspace contém mais de uma representação do projeto: documentos e fontes de referência na raiz, uma pasta `quantb3/` e um checkout versionado ``. Este memorial descreve o código de `` quando cita implementação concreta, e os documentos de auditoria como evidência diagnóstica. Não foi possível confirmar se esse snapshot corresponde ao deploy remoto atual. A raiz não é um checkout Git; não se atribui aqui um commit atual ao sistema em produção.
+Este memorial descreve a versão de código disponível no repositório e usa o relatório de auditoria local como evidência diagnóstica. A auditoria não confirma que o código atualmente publicado no deploy seja idêntico ao código deste repositório; verifique o estado do deploy antes de atribuir comportamento de produção.
 
 ## 2. Ciclo operacional pretendido
 

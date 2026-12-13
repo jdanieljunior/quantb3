@@ -19,6 +19,7 @@ from config.settings import (
     SLIPPAGE_ENTRY,
     SLIPPAGE_STOP,
     SLIPPAGE_TAKE,
+    N_POSITIONS,
     STOP_PCT,
     TAKE_RR,
 )
@@ -117,6 +118,7 @@ def execute_pending_orders(
     cash: float,
     positions: Dict[str, Dict],
     seed: Optional[int] = None,
+    max_positions: int = N_POSITIONS,
 ) -> Tuple[float, Dict[str, Dict], List[Dict], List[str], List[Dict]]:
     """
     Executa todas as ordens pendentes para um dia.
@@ -192,6 +194,14 @@ def execute_pending_orders(
         if row.empty:
             logger.warning(f"Sem dados OHLCV para {ticker} em {exec_date}")
             skipped.append({**order, "reason": f"Sem cotação para {exec_date}"})
+            continue
+
+        # Limite duro: uma venda que falhou (sem cotação, sem posição) deixa a
+        # posição antiga aberta. Sem esta trava, a compra de um ativo novo
+        # levaria a carteira acima do número máximo de posições.
+        if ticker not in positions and len(positions) >= max_positions:
+            logger.warning(f"Limite de {max_positions} posições atingido; compra de {ticker} cancelada")
+            skipped.append({**order, "reason": "Limite de posições atingido"})
             continue
 
         ohlc = row.iloc[0].to_dict()

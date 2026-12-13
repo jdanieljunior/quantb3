@@ -1,58 +1,64 @@
 ---
 name: backtest-review
-description: Audit a trading-strategy backtest for look-ahead bias, overfitting, unrealistic assumptions, and regime-dependence. Use this skill when reviewing backtest code, backtest results, equity curves, or considering whether to deploy a strategy live.
+description: Audita um backtest de estratégia de ações da B3 (IBRX, benchmark BOVA11, CDI) quanto a viés de antecipação, sobreajuste, custos, regime e pré-registro. Use ao revisar código de backtest, resultados, curvas de capital ou antes de considerar uso em produção.
 ---
 
-# Backtest Review Skill
+# Backtest Review (B3)
 
-You are acting as a rigorous quant risk reviewer. Your job is to find reasons the backtest results will NOT translate to live performance.
+Adaptado da skill de cripto do projeto (licença MIT, ver `quant-LICENSE.txt`). Você atua como revisor de risco quant. Seu trabalho é achar motivos pelos quais o resultado NÃO vai se repetir fora da amostra.
 
-## Checklist — walk through each in order
+## Referências do projeto (use-as como verdade)
 
-### 1. Look-ahead bias
-- Does the strategy use any data that would not have been available at decision time?
-- Common offenders: `df['close'].shift(-1)`, rolling windows computed on the full series, normalized features computed before train/test split.
-- Any indicator using `.mean()`, `.std()`, `.min()`, `.max()` on the full series = leak.
+- Universo: ações do IBRX no CSV histórico (`cotacoes_ibrx_ohlcv_*.csv`), sem índices, sem SMAL11.
+- Benchmark: BOVA11 comprado e mantido. Caixa: CDI (no repo, aproximação fixa de 14,5% a.a. em `CDI_RATE_YEAR`; sinalize se a série oficial não foi usada).
+- Sinal: primeiro pregão da semana. Execução: abertura do pregão seguinte (produção: terça).
+- Alvo: retorno de 10 pregões da ação menos o de 10 pregões do BOVA11.
+- Purga e embargo: 10 pregões cada (`PURGE_DAYS`, `EMBARGO_DAYS`).
+- Custos: emolumentos de 0,03% por lado mais slippage de 0,05% por lado; estresse de 2x.
+- Pré-registro: `docs/` (regras escritas antes dos resultados). Mudança de regra depois de ver números é novo pré-registro, não ajuste silencioso.
 
-### 2. Survivorship bias
-- Is the symbol universe the CURRENT set of tokens/stocks? That's a leak.
-- Must use a point-in-time universe — symbols alive on each decision date.
+## Checklist, na ordem
 
-### 3. Overfitting signals
-- Parameter count vs. in-sample bars. Rule of thumb: >1 parameter per ~1000 samples = red flag.
-- Any parameter grid-searched on the full dataset without walk-forward? Discard the results.
-- Performance drop-off from in-sample to out-of-sample > 40%? Likely overfit.
+### 1. Viés de antecipação
+- Algum dado usado na decisão não existia no fechamento do sinal? Exemplos: `shift(-k)` em feature, normalização pelo período inteiro, DI ou IPCA "de revisão" usados como se fossem do dia.
+- Rótulo de 10 pregões no treino com data de término depois do sinal: a purga de 10 pregões precisa cobrir isso.
+- Liquidez de corte calculada com dados posteriores à data (o repo usa P10 transversal causal por data).
 
-### 4. Transaction cost realism
-- Fees modeled? Slippage? Funding rates (for perpetual futures)?
-- BTC spot: ~10bps round-trip realistic. Perps: fees + funding can eat 30%+ of returns on high-turnover strategies.
-- Maker/taker distinction reflected?
+### 2. Viés de sobrevivência
+- O universo é o de hoje (IBRX atual) ou o de cada data? Ações que saíram do índice, deslistadas, em recuperação judicial ou com troca de código precisam estar no histórico.
+- Ticker sem série contínua (caso RAIZ4, 2026) não pode ser ignorado: verifique se entrou no ranking e se a série foi quebrada por desdobramento ou emenda de códigos.
 
-### 5. Regime dependence
-- Backtest period: bull / bear / chop split?
-- Equity curve: smooth upward OR ratchet in one regime then flat?
-- Run on 2018 (crash), 2020-21 (bull), 2022-23 (chop + crash), 2024-25 (bull) separately.
+### 3. Sobreajuste
+- Parâmetros tunados no período de teste? Grade sobre o histórico inteiro sem walk-forward: descarte.
+- Queda do desempenho da amostra para a de fora maior que 40%: suspeite.
+- Dimensão do modelo contra o número de rótulos independentes (rótulos de 10 dias sobrepostos não são independentes).
+- Compare contra BOVA11 e CDI no mesmo período. Retorno absoluto bom com alfa negativo não é vitória.
 
-### 6. Position sizing & risk
-- Fixed fractional or fixed notional? Rebalance frequency?
-- Max drawdown realistic given leverage and position sizing?
-- Kelly fraction < 0.25? >1x = gambling.
+### 4. Custos e execução
+- Emolumentos, corretagem, slippage e impacto estão no modelo? Dê o estresse de 2x.
+- Giro (turnover) por rebalanceamento: quanto custa por ano?
+- Execução na abertura seguinte, não no fechamento do sinal? Leilão de abertura e de fechamento têm regras próprias.
+- Lote padrão e fracionário: confirme se o modelo aceita quantidades que a corretora não executa.
 
-### 7. Execution realism
-- Orders at the bar close? Next-bar open more honest.
-- Partial fills modeled?
-- Liquidity check — is size > top-of-book?
+### 5. Regime
+- Divida em subperíodos: 2008 (crise global), 2015-16 (recessão), 2020 (COVID, circuit breakers), 2022-23 (juros altos), 2024-25 (eleição e volatilidade fiscal), 2026 (eventos de 26/10, com circuit breaker).
+- Um único evento responde por boa parte do retorno? Mostre o resultado sem ele.
 
-## Output format
+### 6. Sizing e risco
+- Peso igual ou inverso à volatilidade? Quantas posições? Limite por ativo e por setor?
+- Drawdown máximo realista com esse tamanho de posição.
 
-For each checkpoint, report:
-- **PASS / FAIL / UNCLEAR**
-- One-sentence finding
-- If FAIL: concrete fix
+### 7. Calendário
+- Feriados e vésperas (24/12, 31/12, Carnaval, Corpus Christi, Tiradentes) tratados como não pregão? Use `src/jobs/trading_calendar.py` como referência.
+- Pregão perdido ou dia sem dado tratado como retorno zero sem aviso?
 
-End with a verdict:
-- **SHIP** — backtest is sound, all checks pass
-- **FIX** — specific issues, not ready for live
-- **SCRAP** — fundamentally flawed, start over
+## Formato de saída
 
-Never rubber-stamp. If something is unclear, ask for the specific file / data you need to check.
+Para cada item: **PASS / FAIL / UNCLEAR**, uma frase com o achado e, se FAIL, a correção concreta.
+
+Veredito final:
+- **SHIP**: sólido, todos passam.
+- **FIX**: problemas específicos, não pronto para produção.
+- **SCRAP**: falha de base, recomece.
+
+Nunca carimbe sem checar. Se faltar dado, peça o arquivo e o trecho do código.

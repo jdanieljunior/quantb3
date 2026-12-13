@@ -321,7 +321,18 @@ def collect_prices(
 
         # Quebra de série (ex.: emenda entre códigos) não pode ser gravada:
         # o ticker fica em quarentena até revisão manual.
-        discontinuities = find_discontinuities(df)
+        # Só entra na quarentena um salto que toca dado novo (data posterior ao
+        # último fechamento já gravado). Saltos antigos já no banco não podem
+        # travar a coleta de todos os dias.
+        last_stored = latest_by_ticker.get(ticker)
+        all_jumps = find_discontinuities(df)
+        discontinuities = [
+            item for item in all_jumps
+            if last_stored is None or item.date > last_stored
+        ]
+        for item in all_jumps:
+            if item not in discontinuities:
+                logger.warning("  Salto antigo já gravado (não bloqueia): %s", item.describe())
         if discontinuities:
             for item in discontinuities:
                 logger.error("  QUARENTENA %s", item.describe())

@@ -1,7 +1,7 @@
 # Pré-registro: pesquisa com histórico longo (2008 a 2026) para bater CDI e BOVA11
 
 Data do pré-registro: 13/12/2026. Escrito **antes** de rodar qualquer candidata com este histórico.
-Código: `scripts/run_pesquisa_longa.py`. Dados: `data/prices_yahoo_longo_2026-12-13.csv` (Yahoo Finance, ajustado, 2008-01-02 a 11/12/2026).
+Código: `scripts/run_pesquisa_longa.py`. Dados: `/mnt/project-files/CockpitB3/pesquisa_longa/prices_yahoo_longo_2026-12-13.csv` (Yahoo Finance, ajustado, 2008-01-02 a 11/12/2026).
 
 ## Objetivo
 

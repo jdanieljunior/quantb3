@@ -1404,6 +1404,129 @@ def page_equity():
     )
     st.plotly_chart(fig2, use_container_width=True)
 
+    render_period_comparison(equity_df)
+
+
+PERIODOS_COMPARACAO = {"30 dias": 30, "90 dias": 90, "180 dias": 180, "Desde o início": None}
+
+
+@st.cache_data(ttl=300)
+def load_orders_between(start: date, end: date) -> list:
+    """Carrega ordens com data de execução no período (todos os status)."""
+    try:
+        from src.db.repositories import get_orders
+        return get_orders(start_date=start, end_date=end)
+    except Exception as e:
+        st.warning(f"Erro ao carregar ordens do período: {e}")
+        return []
+
+
+def _pct_or_dash(value, signed: bool = True) -> str:
+    if value is None or pd.isna(value):
+        return "—"
+    return format_pct(value * 100) if signed else f"{value * 100:.1f}%"
+
+
+def render_period_comparison(equity_df: pd.DataFrame) -> None:
+    """Patrimônio vs BOVA11 e CDI, drawdown, turnover, custos e cancelamentos no mesmo período."""
+    from src.reporting.performance import (
+        cancel_rate,
+        compare_period,
+        turnover_and_costs,
+        window_from,
+    )
+
+    st.markdown('<div class="section-title">Comparativo no Período</div>', unsafe_allow_html=True)
+    escolha = st.radio(
+        "Período do comparativo",
+        list(PERIODOS_COMPARACAO),
+        index=1,
+        horizontal=True,
+        key="periodo_comparativo",
+    )
+
+    eq = pd.Series(
+        equity_df["equity"].astype(float).values,
+        index=pd.to_datetime(equity_df["date"]).values,
+    ).sort_index()
+    fim = eq.index[-1]
+    dias = PERIODOS_COMPARACAO[escolha]
+    inicio = eq.index[0] if dias is None else fim - pd.Timedelta(days=dias)
+
+    bova_df = load_ticker_prices("BOVA11.SA")
+    if bova_df.empty:
+        bova = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    else:
+        bova = pd.Series(
+            bova_df["c"].astype(float).values,
+            index=pd.to_datetime(bova_df["date"]).values,
+        ).sort_index()
+
+    res = compare_period(window_from(eq, inicio), window_from(bova, inicio) if not bova.empty else bova)
+    if res.get("erro"):
+        st.info(res["erro"])
+        return
+
+    orders = pd.DataFrame(load_orders_between(inicio.date(), fim.date()))
+    if not orders.empty:
+        orders["exec_date"] = pd.to_datetime(orders["exec_date"])
+        orders = orders[orders["exec_date"] >= inicio]
+    filled = orders[orders["status"] == "FILLED"] if not orders.empty else orders
+    custos = turnover_and_costs(filled, eq.loc[res["inicio"]:res["fim"]])
+    canc = cancel_rate(orders)
+
+    st.caption(
+        f"Período de {res['inicio']:%d/%m/%Y} a {res['fim']:%d/%m/%Y}. "
+        "CDI é aproximação fixa de 14,5% a.a., não a série oficial do BCB."
+    )
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        render_metric_card("Patrimônio no período", _pct_or_dash(res["ret_patrimonio"]),
+                           None, res["ret_patrimonio"] >= 0)
+    with c2:
+        render_metric_card("BOVA11 no período", _pct_or_dash(res["ret_bova11"]),
+                           None, res["ret_bova11"] >= 0)
+    with c3:
+        render_metric_card("CDI aproximado", _pct_or_dash(res["ret_cdi"]))
+    with c4:
+        render_metric_card("Diferença vs BOVA11", _pct_or_dash(res["vs_bova11"]).replace(
+            "%", " p.p."), None, res["vs_bova11"] >= 0)
+
+    d1, d2, d3, d4, d5 = st.columns(5)
+    with d1:
+        render_metric_card("Drawdown máx. patrimônio", _pct_or_dash(res["mdd_patrimonio"], signed=False))
+    with d2:
+        render_metric_card("Drawdown máx. BOVA11", _pct_or_dash(res["mdd_bova11"], signed=False))
+    with d3:
+        render_metric_card("Turnover", _pct_or_dash(custos["turnover"], signed=False))
+    with d4:
+        render_metric_card("Custos no período", format_currency(custos["custos"]),
+                           _pct_or_dash(custos["custos_pct_patrimonio"], signed=False) + " do patrimônio")
+    with d5:
+        render_metric_card("Ordens canceladas", _pct_or_dash(canc["taxa"], signed=False),
+                           f"{canc['canceladas']} de {canc['executadas'] + canc['canceladas']}")
+
+    curvas = res["curvas"]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=curvas.index, y=curvas["patrimonio"], mode="lines",
+                             name="QuantB3", line=dict(color="#3b82f6", width=2)))
+    fig.add_trace(go.Scatter(x=curvas.index, y=curvas["bova11"], mode="lines",
+                             name="BOVA11", line=dict(color="#f59e0b", width=1.5)))
+    fig.add_trace(go.Scatter(x=curvas.index, y=curvas["cdi"], mode="lines",
+                             name="CDI aprox.", line=dict(color="#6b7280", width=1, dash="dot")))
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter", color="#9ca3af", size=11),
+        xaxis=dict(gridcolor="#1e293b"),
+        yaxis=dict(gridcolor="#1e293b", title="Base 100"),
+        legend=dict(bgcolor="rgba(0,0,0,0)"),
+        margin=dict(l=0, r=0, t=10, b=0),
+        height=260,
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
 
 def page_runs():
     """Página de histórico de jobs."""

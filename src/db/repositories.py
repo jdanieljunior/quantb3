@@ -620,6 +620,21 @@ def get_notifications(limit: int = 20) -> List[Dict[str, Any]]:
         return [dict(r) for r in cur.fetchall()]
 
 
+def get_signals_between(start_date: date, end_date: date) -> List[Dict[str, Any]]:
+    """Sinais gerados entre duas datas (somente leitura, usado pelo relatório semanal)."""
+    with get_cursor() as cur:
+        cur.execute(
+            """
+            SELECT signal_date, ticker, score, action
+            FROM signals
+            WHERE signal_date BETWEEN %s AND %s
+            ORDER BY signal_date, ticker
+            """,
+            (start_date, end_date),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
 def claim_signal_delivery(signal_date: date, channel: str, recipient: str) -> bool:
     """Reserva um envio pendente ou com falha registrada."""
     with get_cursor() as cur:

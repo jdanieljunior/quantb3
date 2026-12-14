@@ -1,0 +1,29 @@
+{
+  "overlays": {
+    "B1VT": {
+      "delta_sharpe": -0.06526941587193545,
+      "delta_mdd_melhor": 0.11514757565873446,
+      "delta_sharpe_sem_estresse": -0.06693326663958539,
+      "sharpe_vs_BOVA11": -0.06526941587193545,
+      "custo_2x_delta_sharpe": -0.11233569430348997,
+      "passa": false
+    },
+    "B2VT": {
+      "delta_sharpe": 0.023798907973000383,
+      "delta_mdd_melhor": 0.16611763287900216,
+      "delta_sharpe_sem_estresse": 0.024052374103294832,
+      "sharpe_vs_BOVA11": 0.19815810005446327,
+      "custo_2x_delta_sharpe": 0.000594200443582299,
+      "passa": true
+    },
+    "B2IV": {
+      "delta_sharpe": 0.022386323538888697,
+      "delta_mdd_melhor": 0.16445527778574232,
+      "delta_sharpe_sem_estresse": 0.02337882558395496,
+      "sharpe_vs_BOVA11": 0.19674551562035159,
+      "custo_2x_delta_sharpe": -0.010102380058079119,
+      "passa": true
+    }
+  },
+  "M_estrela_h5": "M2"
+}

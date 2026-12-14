@@ -1,0 +1,18 @@
+{
+  "h5": {
+    "M_estrela": "M2",
+    "criterio1_DM_holdout": true,
+    "criterio2_subperiodos": true,
+    "criterio3_sem_estresse": true,
+    "criterio4_faixas_liquidez": true,
+    "passa": true
+  },
+  "h10": {
+    "M_estrela": "M2",
+    "criterio1_DM_holdout": true,
+    "criterio2_subperiodos": true,
+    "criterio3_sem_estresse": true,
+    "criterio4_faixas_liquidez": true,
+    "passa": true
+  }
+}

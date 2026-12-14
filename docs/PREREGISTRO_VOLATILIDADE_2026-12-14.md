@@ -105,3 +105,14 @@ Métricas: retorno anualizado, volatilidade, Sharpe (excesso sobre CDI), drawdow
 ## 12. Decisão de uso
 
 Se o critério passar, o desenho de integração no quantb3 é uma camada opcional atrás de flag (`VOL_OVERLAY_ENABLED=false` por padrão), sem ligar em produção. Se não passar, nada é integrado e o resultado fica documentado.
+
+## Adendo de implementação (14/12/2026, antes da leitura final do veredito)
+
+Registro de desvios e correções feitos durante a execução. Nenhum muda o critério, o período ou as candidatas.
+
+1. **Piso de variância.** O pré-registro não fixava um piso para `ln(0)`. A primeira execução usou `1e-10`. Isso gerou features de log em −23 em pregões sem variação (preço parado), e o fator de smearing de Duan chegou a 7,1 no treino de 2023. As previsões de M2 e M4 ficaram cerca de 10× acima do realizado. A correção foi piso de **2,5e-7** (≈0,05% ao dia) para variâncias, aplicado às features e ao alvo. O smearing ficou em ~1,6. Esta correção foi decidida pelo diagnóstico de viés no treino (mediana de ln(RV/F) em todo o painel, não apenas no holdout), mas é uma escolha não prevista. A primeira execução está descrita como descartada.
+2. **Previsão explosiva do GJR-GARCH (M3).** Há previsões de variância diária de até ~1.050 (escala de %² mal tratada por outliers de dados, como EQTL3 em 2008 e B3SA3 em 2011). M3 não foi corrigido: seus resultados ficam marcados como **não confiáveis** e não influenciam a escolha de M*, que é entre M1 a M4 pelo QLIKE do desenvolvimento.
+3. **Execução dos overlays.** O pré-registro previa execução na abertura do pregão seguinte. O arquivo longo não tem aberturas, e o cálculo usa retorno de fechamento a fechamento a partir da decisão no fechamento da semana. Isso é **otimista** em relação à execução na abertura seguinte. Custo de 0,15% por lado e sensibilidade 2x foram mantidos.
+4. **Faixa Baixa com custo de 0,30%.** As carteiras de overlay só compram ações das faixas Alta e Média, então a regra de custo extra não se aplica. Ela não foi testada.
+5. **Horizonte do overlay.** Todas as decisões de overlay usam a previsão de h=5 de M\* (h=5 e h=10 têm o mesmo M\* em dev), uma escolha de implementação simples.
+6. **Extensão do universo.** Esta rodada usa só o arquivo longo (87 séries, Yahoo, ajustado). Nenhum ticker extra foi baixado. Fica para depois, conforme o pré-registro.

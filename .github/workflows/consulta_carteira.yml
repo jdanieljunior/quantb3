@@ -24,4 +24,4 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TICKERS: ${{ inputs.tickers }}
-        run: python scripts/consulta_carteira_readonly.py $TICKERS
+        run: PYTHONPATH=. python scripts/consulta_carteira_readonly.py $TICKERS

@@ -80,3 +80,22 @@ def find_discontinuities(df: pd.DataFrame) -> List[Discontinuity]:
                 split_factor=_split_factor(ratio),
             ))
     return found
+
+
+def recortar_placeholder_inicial(df: pd.DataFrame) -> pd.DataFrame:
+    """Remove dias iniciais sem negociação (volume zero) antes do primeiro pregão real.
+
+    O provedor preenche o período anterior à listagem com preço fixo e volume
+    zero (ex.: NATU3 a 36,86 antes de 02/07/2025). Esses dias não são
+    cotação e fariam a quarentena bloquear um ativo novo. Só as linhas
+    iniciais são removidas; zeros no meio da série continuam sendo dado.
+    Se nunca houve volume, a série fica como está e a validação decide.
+    """
+    if df.empty or "v" not in df.columns:
+        return df
+    ordenado = df.sort_values("date")
+    negociado = ordenado[ordenado["v"].fillna(0).gt(0)]
+    if negociado.empty:
+        return df
+    primeiro = negociado["date"].min()
+    return df[df["date"] >= primeiro]

@@ -11,7 +11,7 @@ import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from config.settings import YFINANCE_TICKER_BLACKLIST
-from src.data.collector import find_stale_tickers, update_prices
+from src.data.collector import split_stale_tickers, update_prices
 from src.db.repositories import (
     cancel_order,
     fill_order,
@@ -124,14 +124,27 @@ def run_tuesday_job(
         n_rows = update_prices(as_of_date=exec_date)
         log_lines.append(f"Preços atualizados: {n_rows} registros")
 
-        # Congela a execução se algum ativo do universo não tem fechamento do
-        # dia de execução: não negociar com preço defasado.
-        stale = find_stale_tickers(exec_date)
-        if stale:
+        # Reconstruir estado a partir do razão, nunca do último snapshot.
+        from src.db.repositories import get_orders
+        from src.execution.ledger import rebuild_portfolio_from_orders
+        cash, positions, _ = rebuild_portfolio_from_orders(
+            get_orders(end_date=exec_date, status="FILLED")
+        )
+
+        # Congela a execução só se uma ordem pendente, uma posição ou um
+        # benchmark estiver sem fechamento do dia: não negociar com preço
+        # defasado. Ativos sem ordem nem posição não impedem a execução.
+        protected = [o["ticker"] for o in pending] + list(positions)
+        blocking, dropped = split_stale_tickers(exec_date, protected)
+        if blocking:
             raise ValueError(
                 f"Execução de {exec_date} congelada: sem fechamento de "
-                f"{exec_date} para {', '.join(stale)}"
+                f"{exec_date} para ordem, posição ou benchmark: {', '.join(blocking)}"
             )
+        if dropped:
+            message = f"Sem fechamento de {exec_date} e sem ordem ou posição: {', '.join(dropped)}"
+            logger.warning(message)
+            log_lines.append(message)
 
         # 3. Carregar OHLCV do dia de execução
         logger.info("3. Carregando OHLCV do dia...")
@@ -142,13 +155,6 @@ def run_tuesday_job(
 
         if prices_df.empty:
             raise ValueError(f"Sem dados OHLCV para {exec_date}")
-
-        # 4. Reconstruir estado a partir do razão, nunca do último snapshot.
-        from src.db.repositories import get_orders
-        from src.execution.ledger import rebuild_portfolio_from_orders
-        cash, positions, _ = rebuild_portfolio_from_orders(
-            get_orders(end_date=exec_date, status="FILLED")
-        )
 
         # 5. Executar ordens
         logger.info("4. Executando ordens...")

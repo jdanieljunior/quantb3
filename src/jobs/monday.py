@@ -14,7 +14,7 @@ from math import isfinite
 import pandas as pd
 
 from config.settings import ENABLE_MARKET_EVENT_FEATURES, N_POSITIONS, PORTFOLIO_WEIGHTING
-from src.data.collector import IBRX_TICKERS, exclude_blacklisted, find_stale_tickers, update_prices
+from src.data.collector import IBRX_TICKERS, exclude_blacklisted, split_stale_tickers, update_prices
 from src.db.repositories import (
     finish_run,
     get_prices,
@@ -121,6 +121,19 @@ def _deliver_report(signal_date: date, report: str, log_lines: list[str]) -> str
     email_summary = ", ".join(email) if email else "sem destinatários"
     log_lines.extend([f"Telegram: {telegram}", f"E-mail: {email_summary}"])
     return "success" if telegram == "sent" and email and all(s == "sent" for s in email) else "delivery_pending"
+
+
+def _notify_dropped_tickers(signal_date: date, tickers: list[str]) -> None:
+    """Avisa, sem bloquear o lote, que ativos foram deixados de fora por falta de cotação."""
+    message = (
+        f"⚠️ QuantB3 | Sinais de {signal_date:%d/%m/%Y}\n"
+        f"Fora do lote por falta de fechamento: {', '.join(tickers)}.\n"
+        "O lote seguiu sem eles. Verifique o universo em config/universo.json."
+    )
+    try:
+        send_message(message, parse_mode="", raise_on_uncertain=False)
+    except Exception:
+        logger.error("Alerta de ativos fora do lote não entregue")
 
 
 def run_monday_job(
@@ -230,14 +243,21 @@ def run_monday_job(
         )
         log_lines.append(f"Preços atualizados: {n_rows} registros")
 
-        # Congela a geração se algum ativo do universo não tem fechamento do
-        # pregão do lote: rankear com preço defasado ou ausente seria operar
-        # com dado velho.
-        stale = find_stale_tickers(signal_date)
-        if stale:
+        # Carteira atual derivada do razão (não de snapshots potencialmente defasados).
+        from src.db.repositories import get_orders
+        from src.execution.ledger import rebuild_portfolio_from_orders
+        cash, ledger_positions, _ = rebuild_portfolio_from_orders(
+            get_orders(end_date=signal_date, status="FILLED")
+        )
+
+        # Congela o lote só se um ativo com posição ou um benchmark não tem
+        # fechamento do pregão: sem ele não há preço para avaliar a carteira.
+        # Um código sem cotação que nenhuma posição usa sai do lote com alerta.
+        blocking, dropped = split_stale_tickers(signal_date, ledger_positions)
+        if blocking:
             raise ValueError(
                 f"Lote de {signal_date} congelado: sem fechamento de "
-                f"{signal_date} para {', '.join(stale)}"
+                f"{signal_date} para posição ou benchmark: {', '.join(blocking)}"
             )
 
         # 2. Carregar dados do banco
@@ -245,6 +265,12 @@ def run_monday_job(
         prices_df = get_prices(end_date=signal_date)
         # Tickers na blacklist (ex.: RAIZ4.SA) não entram no ranking.
         prices_df = exclude_blacklisted(prices_df)
+        if dropped:
+            prices_df = prices_df[~prices_df["ticker"].isin(dropped)]
+            message = f"Fora do lote sem fechamento de {signal_date}: {', '.join(dropped)}"
+            logger.warning(message)
+            log_lines.append(message)
+            _notify_dropped_tickers(signal_date, dropped)
 
         if prices_df.empty:
             log_lines.append(f"Sem preços disponíveis até {signal_date}. Nova tentativa necessária.")
@@ -315,12 +341,6 @@ def run_monday_job(
             use_market_events=ENABLE_MARKET_EVENT_FEATURES,
         )
 
-        # Carteira atual derivada do razão (não de snapshots potencialmente defasados).
-        from src.db.repositories import get_orders
-        from src.execution.ledger import rebuild_portfolio_from_orders
-        cash, ledger_positions, _ = rebuild_portfolio_from_orders(
-            get_orders(end_date=signal_date, status="FILLED")
-        )
         held_closes = ref_prices.reindex(list(ledger_positions))
         missing_held = held_closes.index[~(held_closes.gt(0) & held_closes.map(isfinite))]
         if len(missing_held):

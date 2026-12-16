@@ -1,0 +1,26 @@
+name: Diagnóstico do universo (somente leitura)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tickers:
+        description: 'Tickers Yahoo separados por espaço'
+        required: true
+        default: "NATU3.SA NTCO3.SA MRFG3.SA MBRF3.SA BRFS3.SA PETZ3.SA RRRP3.SA SOMA3.SA"
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Diagnosticar séries
+        env:
+          TICKERS: ${{ inputs.tickers }}
+        run: PYTHONPATH=. python scripts/diagnostico_universo_readonly.py $TICKERS

@@ -25,6 +25,7 @@ from config.settings import (
     YFINANCE_INITIAL_TICKERS_PER_RUN,
 )
 from src.data.quality import find_discontinuities
+from src.data.universo import inicio_serie_sucessores, resolver_tickers, tickers_sem_cotacao_recente
 from src.db.repositories import get_latest_price_dates, upsert_prices
 from src.jobs.trading_calendar import is_b3_trading_day
 
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 # Universo IBRX (~86 tickers líquidos) + benchmarks
 IBRX_TICKERS = [
+    "AUAU3.SA", "AZZA3.SA", "BRAV3.SA",  # sucessores de PETZ3, SOMA3 e RRRP3 (ver universo.py)
     "ABEV3.SA", "ALOS3.SA", "ALPA4.SA", "AMER3.SA", "ASAI3.SA",
     "AZUL4.SA", "B3SA3.SA", "BBAS3.SA", "BBDC3.SA", "BBDC4.SA",
     "BBSE3.SA", "BEEF3.SA", "BPAC11.SA", "BRAP4.SA",
@@ -59,9 +61,7 @@ INITIAL_HISTORY_START = date(2022, 1, 1)
 # Primeiro pregão real de séries que o Yahoo preenche com preço fixo e volume
 # zero antes da listagem (NATU3: 36,86 de 26/06 a 01/07/2025, depois 10,19 em
 # 02/07). Sem este corte, a quarentena bloqueia o ticker novo.
-INICIO_SERIE_POR_TICKER = {
-    "NATU3.SA": date(2025, 7, 2),
-}
+INICIO_SERIE_POR_TICKER = inicio_serie_sucessores()
 
 
 def inicio_efetivo(ticker: str, ticker_start: date) -> date:
@@ -111,7 +111,7 @@ def find_stale_tickers(
 ) -> List[str]:
     """Tickers do universo ativo sem fechamento gravado em ``as_of_date``."""
     if tickers is None:
-        tickers = IBRX_TICKERS
+        tickers = resolver_tickers(IBRX_TICKERS)
     active = [t for t in tickers if t not in YFINANCE_TICKER_BLACKLIST]
     latest = get_latest_price_dates(active)
     return sorted(t for t in active if latest.get(t) is None or latest[t] < as_of_date)
@@ -237,7 +237,7 @@ def collect_prices(
         Número de registros inseridos/atualizados
     """
     if tickers is None:
-        tickers = IBRX_TICKERS
+        tickers = resolver_tickers(IBRX_TICKERS)
 
     ignored_tickers = sorted(set(tickers) & YFINANCE_TICKER_BLACKLIST)
     if ignored_tickers:
@@ -387,6 +387,12 @@ def collect_prices(
         "Total: %s registros; sem fechamento=%s; quarentena=%s",
         total_rows, report.missing_close, report.quarantined,
     )
+    if report.missing_close:
+        logger.warning(
+            "Sem cotação para %s: se houve mudança de código, inclua o sucessor em "
+            "src/data/universo.py (SUCESSORES) após confirmar a série no Yahoo.",
+            report.missing_close,
+        )
     return report
 
 

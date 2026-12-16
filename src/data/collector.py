@@ -24,7 +24,7 @@ from config.settings import (
     YFINANCE_TIMEOUT,
     YFINANCE_INITIAL_TICKERS_PER_RUN,
 )
-from src.data.quality import find_discontinuities
+from src.data.quality import find_discontinuities, recortar_placeholder_inicial
 from src.data.universo import (
     UNIVERSO_IBRX,
     inicio_serie_sucessores,
@@ -352,8 +352,8 @@ def collect_prices(
             report.missing_close.append(ticker)
             continue
 
-        # Remove linhas com Close nulo
-        df = df.dropna(subset=["c"])
+        # Remove linhas com Close nulo e o preço fixo sem volume anterior à listagem
+        df = recortar_placeholder_inicial(df.dropna(subset=["c"]))
         pending.append((ticker, df, latest_by_ticker.get(ticker)))
 
         time.sleep(0.25)  # Rate limiting

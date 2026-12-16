@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 IBRX_TICKERS = [
     "ABEV3.SA", "ALOS3.SA", "ALPA4.SA", "AMER3.SA", "ASAI3.SA",
     "AZUL4.SA", "B3SA3.SA", "BBAS3.SA", "BBDC3.SA", "BBDC4.SA",
-    "BBSE3.SA", "BEEF3.SA", "BPAC11.SA", "BRAP4.SA", "BRFS3.SA",
+    "BBSE3.SA", "BEEF3.SA", "BPAC11.SA", "BRAP4.SA",
     "BRKM5.SA", "CASH3.SA", "CCRO3.SA", "CIEL3.SA", "CMIG4.SA",
     "COGN3.SA", "CPFE3.SA", "CPLE6.SA", "CRFB3.SA", "CSAN3.SA",
     "CSNA3.SA", "CVCB3.SA", "CYRE3.SA", "DXCO3.SA", "ECOR3.SA",
@@ -43,7 +43,7 @@ IBRX_TICKERS = [
     "GOAU4.SA", "GOLL4.SA", "HAPV3.SA", "HYPE3.SA", "IGTI11.SA",
     "INTB3.SA", "IRBR3.SA", "ITSA4.SA", "ITUB4.SA", "JBSS3.SA",
     "JHSF3.SA", "KLBN11.SA", "LREN3.SA", "LWSA3.SA", "MGLU3.SA",
-    "MRVE3.SA", "MULT3.SA", "NATU3.SA", "PCAR3.SA",
+    "MBRF3.SA", "MRVE3.SA", "MULT3.SA", "NATU3.SA", "PCAR3.SA",
     "PETR3.SA", "PETR4.SA", "PRIO3.SA", "QUAL3.SA",
     "RADL3.SA", "RAIL3.SA", "RAIZ4.SA", "RDOR3.SA", "RENT3.SA",
     "SANB11.SA", "SBSP3.SA", "SLCE3.SA", "SMTO3.SA",
@@ -56,6 +56,17 @@ IBRX_TICKERS = [
 # Ela é maior que a maior janela de feature (63 pregões).
 REPAIR_LOOKBACK_DAYS = 100
 INITIAL_HISTORY_START = date(2022, 1, 1)
+# Primeiro pregão real de séries que o Yahoo preenche com preço fixo e volume
+# zero antes da listagem (NATU3: 36,86 de 26/06 a 01/07/2025, depois 10,19 em
+# 02/07). Sem este corte, a quarentena bloqueia o ticker novo.
+INICIO_SERIE_POR_TICKER = {
+    "NATU3.SA": date(2025, 7, 2),
+}
+
+
+def inicio_efetivo(ticker: str, ticker_start: date) -> date:
+    """Data de início da coleta, respeitando o primeiro pregão real do ticker."""
+    return max(ticker_start, INICIO_SERIE_POR_TICKER.get(ticker, ticker_start))
 
 
 @dataclass
@@ -291,6 +302,7 @@ def collect_prices(
                 else max(INITIAL_HISTORY_START, last_date - timedelta(days=REPAIR_LOOKBACK_DAYS))
             )
 
+        ticker_start = inicio_efetivo(ticker, ticker_start)
         start = ticker_start.strftime("%Y-%m-%d")
 
         # O Yahoo serve a mesma série nos dois códigos. Preserve a chave do razão.

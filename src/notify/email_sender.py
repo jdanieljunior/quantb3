@@ -6,6 +6,7 @@ import logging
 import smtplib
 import ssl
 from email.message import EmailMessage
+from html import escape
 from typing import Optional
 
 import requests
@@ -27,6 +28,42 @@ logger = logging.getLogger(__name__)
 def configured_email_recipients() -> list[str]:
     recipients = [row["email"] for row in get_email_recipients(active_only=True)]
     return recipients or ([EMAIL_TO] if EMAIL_TO else [])
+
+
+def build_html_body(subject: str, body_text: str) -> str:
+    """Monta o corpo HTML a partir do texto do relatório.
+
+    O texto é escapado antes de entrar no HTML. Os relatórios são tabelas em
+    largura fixa, então ficam em bloco pré-formatado, com fonte monoespaçada e
+    quebra de linha preservada.
+    """
+    title = escape(subject)
+    content = escape(body_text)
+    return (
+        "<!DOCTYPE html>"
+        "<html lang=\"pt-BR\"><head><meta charset=\"utf-8\">"
+        f"<title>{title}</title></head>"
+        "<body style=\"margin:0;padding:16px;background:#f4f5f7;"
+        "font-family:Arial,Helvetica,sans-serif;color:#1f2933;\">"
+        "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">"
+        "<tr><td align=\"center\">"
+        "<table role=\"presentation\" width=\"680\" cellpadding=\"0\" cellspacing=\"0\" "
+        "style=\"max-width:680px;width:100%;background:#ffffff;border-radius:6px;\">"
+        "<tr><td style=\"padding:14px 20px;background:#1f3a5f;color:#ffffff;"
+        "font-size:16px;font-weight:bold;border-radius:6px 6px 0 0;\">"
+        f"QuantB3</td></tr>"
+        "<tr><td style=\"padding:16px 20px 8px 20px;font-size:14px;font-weight:bold;\">"
+        f"{title}</td></tr>"
+        "<tr><td style=\"padding:0 20px 20px 20px;\">"
+        "<pre style=\"margin:0;padding:12px;background:#f7f9fb;border:1px solid #e1e6ec;"
+        "border-radius:4px;font-family:Consolas,'Courier New',monospace;font-size:12px;"
+        "line-height:1.45;white-space:pre-wrap;word-wrap:break-word;\">"
+        f"{content}</pre></td></tr>"
+        "<tr><td style=\"padding:12px 20px;font-size:11px;color:#6b7785;"
+        "border-top:1px solid #e1e6ec;\">"
+        "Mensagem automática do QuantB3. Não responda a este e-mail.</td></tr>"
+        "</table></td></tr></table></body></html>"
+    )
 
 
 def send_email(
@@ -58,21 +95,22 @@ def send_email(
         logger.warning("Sender email is missing")
         return False
 
+    html_body = body_html or build_html_body(subject, body_text)
     sender = {"brevo": _send_brevo, "resend": _send_resend, "smtp": _send_smtp}[provider]
     results = [
-        sender(subject, body_text, body_html, recipient, raise_on_uncertain=raise_on_uncertain)
+        sender(subject, body_text, html_body, recipient, raise_on_uncertain=raise_on_uncertain)
         for recipient in recipients
     ]
     return all(results)
 
 
-def _send_brevo(subject: str, body_text: str, body_html: Optional[str], recipient: str, *, raise_on_uncertain: bool) -> bool:
+def _send_brevo(subject: str, body_text: str, body_html: str, recipient: str, *, raise_on_uncertain: bool) -> bool:
     """Envia via Brevo API v3."""
     payload = {
         "sender": {"name": "QuantB3", "email": EMAIL_FROM},
         "to": [{"email": recipient}],
         "subject": subject,
-        "htmlContent": body_html or f"<pre style='font-family:monospace'>{body_text}</pre>",
+        "htmlContent": body_html,
         "textContent": body_text,
     }
     try:
@@ -95,13 +133,13 @@ def _send_brevo(subject: str, body_text: str, body_html: Optional[str], recipien
     return False
 
 
-def _send_resend(subject: str, body_text: str, body_html: Optional[str], recipient: str, *, raise_on_uncertain: bool) -> bool:
+def _send_resend(subject: str, body_text: str, body_html: str, recipient: str, *, raise_on_uncertain: bool) -> bool:
     """Envia via Resend API."""
     payload = {
         "from": f"QuantB3 <{EMAIL_FROM}>",
         "to": [recipient],
         "subject": subject,
-        "html": body_html or f"<pre style='font-family:monospace'>{body_text}</pre>",
+        "html": body_html,
         "text": body_text,
     }
     try:
@@ -124,15 +162,14 @@ def _send_resend(subject: str, body_text: str, body_html: Optional[str], recipie
     return False
 
 
-def _send_smtp(subject: str, body_text: str, body_html: Optional[str], recipient: str, *, raise_on_uncertain: bool) -> bool:
+def _send_smtp(subject: str, body_text: str, body_html: str, recipient: str, *, raise_on_uncertain: bool) -> bool:
     """Envia via SMTP autenticado, incluindo Yahoo com senha de aplicativo."""
     message = EmailMessage()
     message["From"] = f"QuantB3 <{EMAIL_FROM}>"
     message["To"] = recipient
     message["Subject"] = subject
     message.set_content(body_text)
-    if body_html:
-        message.add_alternative(body_html, subtype="html")
+    message.add_alternative(body_html, subtype="html")
 
     accepted = False
     try:

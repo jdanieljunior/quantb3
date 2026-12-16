@@ -64,7 +64,7 @@ class SignalRecoveryTest(unittest.TestCase):
             )
         self.assertEqual(late["status"], "success")
         self.assertEqual(result["signal_date"], DAY)
-        collect.assert_called_with(as_of_date=DAY)
+        collect.assert_called_with(as_of_date=DAY, max_new_tickers=len(monday.IBRX_TICKERS))
         read_prices.assert_called_with(end_date=DAY)
         read_orders.assert_called_with(end_date=DAY, status="FILLED")
         self.assertEqual(prepare.call_args.kwargs["exec_date"], date(2026, 11, 10))
@@ -191,7 +191,7 @@ class SignalRecoveryTest(unittest.TestCase):
             )
         self.assertEqual(result["signal_date"], date(2026, 11, 16))
         self.assertEqual(result["status"], "waiting_for_prices")
-        collect.assert_called_once_with(as_of_date=date(2026, 11, 16))
+        collect.assert_called_once_with(as_of_date=date(2026, 11, 16), max_new_tickers=len(monday.IBRX_TICKERS))
 
     def test_holiday_moves_first_session_and_overnight_negotiation_keeps_previous_date(self):
         after_finados = datetime(2026, 11, 4, 0, 42, tzinfo=BRAZIL_TZ)

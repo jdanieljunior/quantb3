@@ -14,7 +14,7 @@ from math import isfinite
 import pandas as pd
 
 from config.settings import ENABLE_MARKET_EVENT_FEATURES, N_POSITIONS, PORTFOLIO_WEIGHTING
-from src.data.collector import exclude_blacklisted, find_stale_tickers, update_prices
+from src.data.collector import IBRX_TICKERS, exclude_blacklisted, find_stale_tickers, update_prices
 from src.db.repositories import (
     finish_run,
     get_prices,
@@ -221,7 +221,13 @@ def run_monday_job(
 
         # 1. Atualizar preços
         logger.info("1. Atualizando preços...")
-        n_rows = update_prices(as_of_date=signal_date)
+        # A carga inicial progressiva (4 tickers novos por execução) deixava
+        # tickers recém-listados sem histórico; o congelamento abaixo então
+        # bloqueava o lote. Segunda carrega todos os pendentes de uma vez.
+        n_rows = update_prices(
+            as_of_date=signal_date,
+            max_new_tickers=len(IBRX_TICKERS),
+        )
         log_lines.append(f"Preços atualizados: {n_rows} registros")
 
         # Congela a geração se algum ativo do universo não tem fechamento do

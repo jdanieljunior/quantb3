@@ -1,37 +1,52 @@
 """Universo de coleta e mapa de sucessores de tickers (movimentos societários).
 
+A lista de tickers e o mapa de sucessores ficam em ``config/universo.json``.
+Trocar um código do universo é uma edição de dados, sem mexer em código.
+
 Um ticker deixa de ter cotação no Yahoo quando a empresa muda de código
-(fusão, incorporação, troca de nome). Este módulo mantém o mapa explícito de
-sucessores, com a evidência usada, e resolve qualquer lista de tickers para o
-código vigente. Tickers sem cotação recente são reportados para revisão.
+(fusão, incorporação, troca de nome). Cada sucessor traz a evidência usada.
+Tickers sem cotação recente são reportados para revisão.
 
 Para incluir um movimento novo: confirme no Yahoo que o sucessor tem série
-viva e adicione uma entrada em ``SUCESSORES`` com a evidência. A data efetiva
-é o primeiro pregão real do sucessor quando conhecida; ``None`` significa que
+viva e adicione uma entrada em ``sucessores`` com a evidência. A data efetiva
+é o primeiro pregão real do sucessor quando conhecida; ``null`` significa que
 o código antigo já não tem cotação e o sucessor vale desde a execução.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import date
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-# antigo -> (sucessor, data efetiva ou None, evidência verificada)
-SUCESSORES: Dict[str, Tuple[str, Optional[date], str]] = {
-    "MRFG3.SA": ("MBRF3.SA", None,
-                 "Marfrig fundida à BRF; MBRF3 com série viva (fech. 18,82 em 15/12/2026); "
-                 "MRFG3 sem símbolo no Yahoo"),
-    "BRFS3.SA": ("MBRF3.SA", None,
-                 "BRF com código MBRF3 após a fusão; BRFS3 sem símbolo no Yahoo"),
-    "NTCO3.SA": ("NATU3.SA", date(2025, 7, 2),
-                 "Natura: NATU3 com volume a partir de 02/07/2025; NTCO3 sem símbolo no Yahoo"),
-    "SOMA3.SA": ("AZZA3.SA", None,
-                 "Soma incorporada pela Arezzo/Azzas (AZZA3 com série viva); SOMA3 sem dados no Yahoo"),
-    "RRRP3.SA": ("BRAV3.SA", None,
-                 "3R Petroleum e Brava; BRAV3 com série viva; RRRP3 sem dados no Yahoo"),
-    "PETZ3.SA": ("AUAU3.SA", date(2026, 1, 5),
-                 "Petz/Cobasi: AUAU3 com volume a partir de 05/01/2026; PETZ3 sem dados no Yahoo"),
-}
+UNIVERSO_PATH = Path(__file__).resolve().parents[2] / "config" / "universo.json"
+
+
+def carregar_universo(
+    path: Path = UNIVERSO_PATH,
+) -> Tuple[List[str], Dict[str, Tuple[str, Optional[date], str]]]:
+    """Lê tickers do universo e sucessores. Falha cedo se o arquivo for inconsistente."""
+    dados = json.loads(path.read_text(encoding="utf-8"))
+    tickers = list(dados["tickers"])
+    if len(tickers) != len(set(tickers)):
+        raise ValueError("config/universo.json: ticker repetido em 'tickers'")
+
+    sucessores: Dict[str, Tuple[str, Optional[date], str]] = {}
+    for item in dados["sucessores"]:
+        antigo, novo = item["antigo"], item["novo"]
+        if antigo in tickers:
+            raise ValueError(f"config/universo.json: {antigo} é sucessor e não pode estar em 'tickers'")
+        if novo not in tickers:
+            raise ValueError(f"config/universo.json: sucessor {novo} precisa estar em 'tickers'")
+        if not item.get("evidencia"):
+            raise ValueError(f"config/universo.json: {antigo} sem evidência")
+        efetiva = date.fromisoformat(item["efetiva"]) if item.get("efetiva") else None
+        sucessores[antigo] = (novo, efetiva, item["evidencia"])
+    return tickers, sucessores
+
+
+UNIVERSO_IBRX, SUCESSORES = carregar_universo()
 
 
 def resolver_tickers(tickers: Iterable[str]) -> List[str]:

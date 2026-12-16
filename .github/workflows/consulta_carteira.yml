@@ -1,0 +1,27 @@
+name: Consulta de carteira (somente leitura)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tickers:
+        description: 'Tickers separados por espaço, ex.: "NTCO3.SA MRFG3.SA"'
+        required: true
+        default: "NTCO3.SA MRFG3.SA PETZ3.SA RRRP3.SA SOMA3.SA"
+
+permissions:
+  contents: read
+
+jobs:
+  consulta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Consultar posições e ordens
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TICKERS: ${{ inputs.tickers }}
+        run: python scripts/consulta_carteira_readonly.py $TICKERS

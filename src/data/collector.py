@@ -9,7 +9,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 import pandas as pd
 import yfinance as yf
@@ -115,6 +115,24 @@ def find_stale_tickers(
     active = [t for t in tickers if t not in YFINANCE_TICKER_BLACKLIST]
     latest = get_latest_price_dates(active)
     return sorted(t for t in active if latest.get(t) is None or latest[t] < as_of_date)
+
+
+def split_stale_tickers(
+    as_of_date: date,
+    protected: Iterable[str],
+) -> tuple[List[str], List[str]]:
+    """Separa os tickers sem fechamento em ``as_of_date`` em dois grupos.
+
+    ``bloqueantes``: têm posição, ordem pendente ou são benchmark. Sem preço
+    do dia, o lote ou a execução não pode seguir com segurança.
+    ``descartaveis``: nada depende deles hoje. Saem do lote com alerta, em vez
+    de travar a carteira inteira por um código sem cotação.
+    """
+    protected_set = set(protected) | set(BENCHMARKS)
+    stale = find_stale_tickers(as_of_date)
+    blocking = [t for t in stale if t in protected_set]
+    dropped = [t for t in stale if t not in protected_set]
+    return blocking, dropped
 
 
 def _download_with_retry(

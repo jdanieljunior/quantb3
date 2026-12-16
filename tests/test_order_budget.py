@@ -67,7 +67,7 @@ class TradeExecutionReportTest(unittest.TestCase):
             patch.object(tuesday, "finish_run") as finish,
             patch.object(tuesday, "begin_order_negotiation", return_value=orders),
             patch.object(tuesday, "update_prices", return_value=len(quotes)),
-            patch.object(tuesday, "find_stale_tickers", return_value=[]),
+            patch.object(tuesday, "split_stale_tickers", return_value=([], [])),
             patch.object(tuesday, "get_prices", return_value=pd.DataFrame(quotes)),
             patch("src.db.repositories.get_orders", return_value=[]),
             patch("src.execution.ledger.rebuild_portfolio_from_orders",

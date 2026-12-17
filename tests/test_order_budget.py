@@ -83,7 +83,9 @@ class TradeExecutionReportTest(unittest.TestCase):
         finish.assert_called_once()
         self.assertEqual(finish.call_args.args[1], result["status"])
         telegram.assert_called_once_with(result["notes"], "trade_notes", "08/12/2026")
-        email.assert_called_once_with(result["notes"], "08/12/2026")
+        email.assert_called_once()
+        self.assertEqual(email.call_args.args[:2], (result["notes"], "08/12/2026"))
+        self.assertIn("<table", email.call_args.kwargs["body_html"])
         return result, fill, cancel, snapshot
 
     def test_job_reports_complete_partial_and_cancelled_actions_separately(self):

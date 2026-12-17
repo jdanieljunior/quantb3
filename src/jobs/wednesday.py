@@ -22,6 +22,7 @@ from src.db.repositories import (
     upsert_equity,
     replace_positions_snapshot,
 )
+from src.notify.email_reports import reconcile_html, safe_html
 from src.notify.email_sender import send_reconcile_summary
 from src.notify.telegram_sender import send_message
 from src.jobs.trading_calendar import is_b3_trading_day, previous_b3_trading_day
@@ -168,7 +169,19 @@ def run_wednesday_job(
         log_notification("telegram", "reconcile", summary[:500],
                          "sent" if tg_ok else "failed")
 
-        email_ok = send_reconcile_summary(summary, date_str)
+        email_ok = send_reconcile_summary(
+            summary, date_str,
+            body_html=safe_html(
+                reconcile_html,
+                reconcile_date=reconcile_date,
+                positions=positions,
+                prices_close=prices_close,
+                equity=equity,
+                cash=cash,
+                pos_value=pos_value,
+                n_filled=len(filled_orders),
+            ),
+        )
         log_notification("email", "reconcile", summary[:500],
                          "sent" if email_ok else "failed")
 

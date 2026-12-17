@@ -26,6 +26,7 @@ from src.db.repositories import (
 from src.execution.simulator import execute_pending_orders
 from src.notify.email_sender import send_trade_notes
 from src.notify.telegram_sender import send_report
+from src.notify.email_reports import safe_html, trade_notes_html
 from src.reporting.signal_report import generate_trade_notes
 from src.jobs.trading_calendar import is_b3_trading_day, previous_b3_trading_day
 
@@ -241,7 +242,18 @@ def run_tuesday_job(
         log_notification("telegram", "trade_notes", trade_notes[:500],
                          "sent" if tg_ok else "failed")
 
-        email_ok = send_trade_notes(trade_notes, date_str)
+        email_ok = send_trade_notes(
+            trade_notes, date_str,
+            body_html=safe_html(
+                trade_notes_html,
+                exec_date=exec_date,
+                executed_orders=executed,
+                cash_after=new_cash,
+                pos_value_after=new_pos_value,
+                cancelled_orders=cancelled,
+                status=status,
+            ),
+        )
         log_notification("email", "trade_notes", trade_notes[:500],
                          "sent" if email_ok else "failed")
 

@@ -125,6 +125,7 @@ def coletar_dados_semana(today: date) -> dict:
 
 def run_weekly_report(today: Optional[date] = None) -> int:
     """Gera o relatório e envia por Telegram e e-mail. Retorna 0 se algum canal entregou."""
+    from src.notify.email_reports import safe_html, weekly_report_html
     from src.notify.email_sender import send_email
     from src.notify.telegram_sender import send_message
 
@@ -134,7 +135,9 @@ def run_weekly_report(today: Optional[date] = None) -> int:
     print(texto)
 
     ok_telegram = send_message(html.escape(texto), parse_mode="HTML")
-    ok_email = send_email(f"[QuantB3] Relatório semanal {today:%d/%m/%Y}", texto)
+    ok_email = send_email(
+        f"[QuantB3] Relatório semanal {today:%d/%m/%Y}", texto, safe_html(weekly_report_html, dados=dados),
+    )
     if not (ok_telegram or ok_email):
         logger.error("Relatório semanal não foi entregue por nenhum canal.")
         return 1

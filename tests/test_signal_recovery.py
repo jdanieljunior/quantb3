@@ -154,7 +154,7 @@ class SignalRecoveryTest(unittest.TestCase):
         telegram.assert_not_called()
         persist.assert_not_called()
         email.assert_called_once_with(
-            "[QuantB3] Sinais 09/11/2026", "relatório",
+            "[QuantB3] Sinais 09/11/2026", "relatório", None,
             to_email="second@example.com", raise_on_uncertain=True,
         )
         record.assert_called_once_with(DAY, "email", "second@example.com", "relatório", True)

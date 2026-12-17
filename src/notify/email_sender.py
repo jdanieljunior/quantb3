@@ -191,13 +191,13 @@ def _send_smtp(subject: str, body_text: str, body_html: str, recipient: str, *, 
         return False
 
 
-def send_signal_report(report_text: str, signal_date: str) -> bool:
-    return send_email(f"[QuantB3] Sinais {signal_date}", report_text)
+def send_signal_report(report_text: str, signal_date: str, body_html: Optional[str] = None) -> bool:
+    return send_email(f"[QuantB3] Sinais {signal_date}", report_text, body_html)
 
 
-def send_trade_notes(notes_text: str, exec_date: str) -> bool:
-    return send_email(f"[QuantB3] Notas de Negociação {exec_date}", notes_text)
+def send_trade_notes(notes_text: str, exec_date: str, body_html: Optional[str] = None) -> bool:
+    return send_email(f"[QuantB3] Notas de Negociação {exec_date}", notes_text, body_html)
 
 
-def send_reconcile_summary(summary: str, reconcile_date: str) -> bool:
-    return send_email(f"[QuantB3] Reconciliação {reconcile_date}", summary)
+def send_reconcile_summary(summary: str, reconcile_date: str, body_html: Optional[str] = None) -> bool:
+    return send_email(f"[QuantB3] Reconciliação {reconcile_date}", summary, body_html)

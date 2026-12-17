@@ -39,6 +39,7 @@ from src.model.train_predict import QuantB3Model
 from src.notify.email_sender import configured_email_recipients, send_email
 from src.notify.telegram_sender import send_message, send_report
 from src.notify.signal_incidents import report_signal_incident, resolve_signal_incident
+from src.notify.email_reports import safe_html, signal_report_html
 from src.reporting.signal_report import generate_signal_report
 from src.jobs.trading_calendar import (
     is_b3_trading_day,
@@ -95,7 +96,9 @@ def _record_signal_audit(
         log_lines.append(f"Auditoria não gravada: {type(e).__name__}")
 
 
-def _deliver_report(signal_date: date, report: str, log_lines: list[str]) -> str:
+def _deliver_report(
+    signal_date: date, report: str, log_lines: list[str], email_html: str | None = None,
+) -> str:
     date_str = signal_date.strftime("%d/%m/%Y")
     recipients = configured_email_recipients()
     targets = [("telegram", "")] + [("email", email) for email in recipients]
@@ -106,7 +109,7 @@ def _deliver_report(signal_date: date, report: str, log_lines: list[str]) -> str
                     sent = send_report(report, "signal_report", date_str, raise_on_uncertain=True)
                 else:
                     sent = send_email(
-                        f"[QuantB3] Sinais {date_str}", report, to_email=recipient,
+                        f"[QuantB3] Sinais {date_str}", report, email_html, to_email=recipient,
                         raise_on_uncertain=True,
                     )
             except Exception:
@@ -424,7 +427,19 @@ def run_monday_job(
             universe=ref_prices[ref_prices.gt(0)].dropna().index, log_lines=log_lines,
         )
         logger.info("6. Enviando notificações...")
-        status = _deliver_report(signal_date, report, log_lines)
+        email_html = safe_html(
+            signal_report_html,
+            signal_date=signal_date,
+            top_tickers=top_tickers,
+            scores=scores,
+            signals=signals_list,
+            orders=orders,
+            current_positions=current_positions,
+            equity=equity,
+            cash=cash,
+            pos_value=pos_value,
+        )
+        status = _deliver_report(signal_date, report, log_lines, email_html)
         return finish(status, top_tickers=top_tickers, n_orders=len(order_ids), report=report)
 
     except Exception as e:

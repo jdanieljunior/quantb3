@@ -1,11 +1,12 @@
 name: QuantB3 - GeracaoSinais
 
 on:
-  schedule:
+  # DESCOMISSIONADO em 2026-12-20: agendamento desativado (cron preservado abaixo para reativar).
+  # schedule:
     # Dias úteis às 18:30 BRT. Só gera no primeiro pregão B3 da semana.
-    - cron: '30 21 * * 1-5'
+    # - cron: '30 21 * * 1-5'
     # Nova tentativa em dias úteis às 08:12 BRT.
-    - cron: '12 11 * * 1-5'
+    # - cron: '12 11 * * 1-5'
   workflow_dispatch:
     inputs:
       signal_date:

@@ -1,9 +1,10 @@
 name: QuantB3 - Preços Diários
 
 on:
-  schedule:
+  # DESCOMISSIONADO em 2026-12-20: agendamento desativado (cron preservado abaixo para reativar).
+  # schedule:
     # Após os três jobs operacionais, às 19:30 BRT.
-    - cron: '30 22 * * 1-5'
+    # - cron: '30 22 * * 1-5'
   workflow_dispatch:  # Permite execução manual
     inputs:
       operational_date:

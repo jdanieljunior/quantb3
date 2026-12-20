@@ -1,9 +1,10 @@
 name: QuantB3 - ChecagemUniverso
 
 on:
-  schedule:
+  # DESCOMISSIONADO em 2026-12-20: agendamento desativado (cron preservado abaixo para reativar).
+  # schedule:
     # Domingos às 20:00 BRT (23:00 UTC), antes da geração de segunda. Só lê o provedor.
-    - cron: '0 23 * * 0'
+    # - cron: '0 23 * * 0'
   workflow_dispatch:
 
 permissions:

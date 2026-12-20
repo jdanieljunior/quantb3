@@ -4,6 +4,9 @@
 **Modelo:** `LightGBM_Fwd10_Sticky_LiqP10_Realistic` (v2.1)
 **Stack:** Python 3.11 · Supabase · GitHub Actions · Streamlit Cloud
 
+> 🛑 **PROJETO DESCOMISSIONADO (20/12/2026)**
+> Os agendamentos (cron) dos workflows do GitHub Actions foram desativados. Não há mais coletas, sinais, ordens simuladas nem e-mails automáticos. Nada foi apagado. Resumo dos resultados e o que continua existindo: [`docs/ENCERRAMENTO_2026-12-20.md`](docs/ENCERRAMENTO_2026-12-20.md).
+
 > ⚠️ **OPERAÇÃO SIMULADA — SEM CAPITAL REAL**
 > Este sistema realiza paper trading para validação do modelo durante ~2 meses.
 

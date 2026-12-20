@@ -1,9 +1,10 @@
 name: QuantB3 - RelatorioSemanal
 
 on:
-  schedule:
+  # DESCOMISSIONADO em 2026-12-20: agendamento desativado (cron preservado abaixo para reativar).
+  # schedule:
     # Sextas-feiras às 20:00 BRT (23:00 UTC). Somente leitura no banco.
-    - cron: '0 23 * * 5'
+    # - cron: '0 23 * * 5'
   workflow_dispatch:  # Permite execução manual
 
 permissions:

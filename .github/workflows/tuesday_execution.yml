@@ -1,9 +1,10 @@
 name: QuantB3 - NegociacaoOrdens
 
 on:
-  schedule:
+  # DESCOMISSIONADO em 2026-12-20: agendamento desativado (cron preservado abaixo para reativar).
+  # schedule:
     # Dias úteis às 18:45 BRT. Só negocia o lote do pregão B3 anterior.
-    - cron: '45 21 * * 1-5'
+    # - cron: '45 21 * * 1-5'
   workflow_dispatch:
     inputs:
       exec_date:

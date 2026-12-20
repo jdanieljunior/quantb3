@@ -1,9 +1,10 @@
 name: QuantB3 - ReconciliacaoCarteira
 
 on:
-  schedule:
+  # DESCOMISSIONADO em 2026-12-20: agendamento desativado (cron preservado abaixo para reativar).
+  # schedule:
     # Dias úteis às 19:00 BRT. Só reconcilia negociações do pregão anterior.
-    - cron: '0 22 * * 1-5'
+    # - cron: '0 22 * * 1-5'
   workflow_dispatch:
     inputs:
       reconcile_date:
